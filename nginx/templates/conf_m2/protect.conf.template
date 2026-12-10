@@ -2,6 +2,8 @@
 limit_req zone=catalog burst=1 nodelay;
 limit_req_status 429;
 
+if ($request_uri ~* "^[^?]*/(\.|%2e)(\.|%2e)?(/|\?|$)") { return 400; }
+
 if ($deny_ip) { return 403; }
 if ($bad_user_agent) { return 403; }
 if ($search_bot_return_410) { return 410; }
@@ -13,6 +15,11 @@ location ~ /.*\.(sh|pl|py|lua|inc|swp|phar|php_|phtml|log|ini|md|sql|conf|yml|zi
 
 # Deny access per default .htaccess rules
 location ~ ^/(errors/.*\.xml|media/(customer/|customer_address/|custom_options/|downloadable/|import/|theme_customization/.*\.xml)) { deny all; }
+location ^~ /media/customer/ { deny all; }
+location ^~ /media/customer_address/ { deny all; }
+location ^~ /media/custom_options/ { deny all; }
+location ^~ /media/downloadable/ { deny all; }
+location ^~ /media/import/ { deny all; }
 location ~ ^/(opt|media|static|\.well-known)/.*\.php$ { deny all; }
 
 # Deny cron and favorite entry points for hackers and script kiddie
