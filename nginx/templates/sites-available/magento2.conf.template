@@ -5,6 +5,15 @@ server {
    
   root $root_path/pub;
 
+  ## Reject dot-segments, plain or %2e-encoded, in the path (the query string
+  ## is not checked). nginx matches locations on the normalised $uri, but
+  ## Magento routes on the raw REQUEST_URI: front name, controller and action
+  ## by position, the rest as parameters. Without this,
+  ## /customer/address_file/upload/../../../x matches `location /` here and
+  ## runs that controller in Magento, past every deny in protect.conf and the
+  ## admin allowlist in admin.conf.
+  if ($request_uri ~* "^[^?]*/(\.|%2e)(\.|%2e)?(/|\?|$)") { return 400; }
+
   ## Extra protection rules
   include conf_m2/protect.conf;
   
