@@ -5,6 +5,10 @@ name: release
 # the digests of all images are attached to the release as docker-compose.release.yml
 # and the release is published (immutable when release immutability is on).
 #
+# Re-running a failed release run uses the workflow file of its own commit, so a fix to this file is not
+# in the re-run. ci:, chore:, docs: and similar commits do not open a release PR; to release such a fix, merge a
+# commit with a "Release-As: x.y.z" footer.
+#
 # Images are tagged by fingerprint (scripts/image_fingerprint.sh): an image whose inputs did not change
 # keeps its tag and digest from an earlier release and is not rebuilt.
 #
@@ -98,12 +102,13 @@ jobs:
           done < "$RUNNER_TEMP/build.secrets"
           cat "$RUNNER_TEMP/build.secrets" >> .env.secrets
           # every value baked into images must come from BUILD_SECRETS and be set;
-          # report key names only, never values
+          # report key names only, never values, and mask the values in the log
           for key in OPENSEARCH_ADMIN_PASSWORD ADMIN_PATH PROFILER; do
             grep -q "^${key}=" "$RUNNER_TEMP/build.secrets" \
               || { echo "::error::BUILD_SECRETS must contain ${key}"; exit 1; }
             value=$(set -a; . ./.env.secrets; printf '%s' "${!key:-}")
             [ -n "${value}" ] || { echo "::error::${key} in BUILD_SECRETS has an empty value"; exit 1; }
+            echo "::add-mask::${value}"
           done
 
       - name: Login to dhi.io
