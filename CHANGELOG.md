@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.3](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.2.2...v1.2.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* Enhance access control for media directories ([#318](https://github.com/magenx/Magento-2-docker-configuration/issues/318)) ([10cec84](https://github.com/magenx/Magento-2-docker-configuration/commit/10cec84be4e67c45b5b492e35d35b329f6c0c23e))
+* Update media.conf.template for width and height validation ([#320](https://github.com/magenx/Magento-2-docker-configuration/issues/320)) ([12ff0da](https://github.com/magenx/Magento-2-docker-configuration/commit/12ff0dae9cf14e204fe7516b744891fd9d95d414))
+
 ## [1.2.2](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.2.1...v1.2.2) (2026-11-26)
 
 
