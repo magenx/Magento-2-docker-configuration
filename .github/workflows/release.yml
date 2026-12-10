@@ -162,6 +162,20 @@ jobs:
               build+=("${svc}")
             fi
           done < "$RUNNER_TEMP/fingerprints.txt"
+          # services that run an image another service builds (nginx-runtime runs the nginx image) get its ref,
+          # so the stack test and docker-compose.release.yml pin them to the same digest
+          config=$(docker compose -f docker-compose.yml --profile '*' config --format json)
+          aliases=$(jq -r '[.services | to_entries[]] as $all
+            | $all[] | select(.value.build) as $built
+            | $all[] | select((.value.build | not) and .value.image == $built.value.image)
+            | "\(.key) \($built.key)"' <<< "${config}")
+          while read -r alias svc; do
+            [ -n "${alias}" ] || continue
+            ref=$(awk -v s="${svc}" '$1 == s { print $2 }' "$RUNNER_TEMP/images.txt")
+            [ -n "${ref}" ] || { echo "::error::${alias} runs the image of ${svc}, which has no fingerprint"; exit 1; }
+            printf '  %s:\n    image: %s\n' "${alias}" "${ref}" >> "${images}"
+            echo "${alias} ${ref}" >> "$RUNNER_TEMP/images.txt"
+          done <<< "${aliases}"
           cat "${images}"
           echo "build: ${build[*]:-none}, reuse: ${pull[*]:-none}"
           {

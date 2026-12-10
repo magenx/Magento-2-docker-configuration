@@ -54,7 +54,7 @@ return 403 '<!DOCTYPE html>
     <div class="container">
         <h1>Forbidden!</h1>
         <p>Looking for something?</p>
-        <p><a href="https://${DOMAIN}">Go back home</a></p>
+        <p><a href="https://$shop_domain">Go back home</a></p>
     </div>
 </body>
 </html>';

@@ -1,7 +1,8 @@
 ## Magento shop on DOMAIN, behind varnish (backend nginx:80, Host: DOMAIN)
 server {
   listen nginx:80;
-  server_name ${DOMAIN};
+  ## server_name DOMAIN, rendered by compose at start (configs in docker-compose.yml)
+  include runtime/server_name.conf;
    
   root $root_path/pub;
 
