@@ -174,6 +174,10 @@ echo "Generating random passwords and paths"
 bash scripts/random_generator.sh
 
 echo ""
+echo "cachetool for scripts/opcache.sh"
+bash scripts/install_tools.sh cachetool
+
+echo ""
 echo "Generating app web directory"
 bash scripts/web_directory.sh
 

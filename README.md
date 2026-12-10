@@ -264,6 +264,11 @@ doco exec -it nginx nginx -t
 ```
 . .env.secrets && doco exec -T -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb mariadb -uroot BRAND < backup.sql
 ```
+- PHP OPcache of the running php-fpm (`opcache_get_status` / `opcache_reset` over FastCGI with [cachetool](https://github.com/gordalina/cachetool), installed by `docker.sh`; on an existing server run `bash scripts/install_tools.sh cachetool` once), e.g. after a release symlink switch. As root, from `/opt/BRAND/docker`:
+```
+bash scripts/opcache.sh opcache:status
+bash scripts/opcache.sh opcache:reset
+```
 - Rebuild one service after config change:
 ```
 doco up -d --build nginx
@@ -306,7 +311,7 @@ The images are built once from `.env` and run in every environment (production, 
 | `.env.staging` | yes | staging servers, after `.env`: only the values that differ, e.g. `DOMAIN` |
 | `.env.secrets` | no | every server, its own passwords |
 
-`STACK_ENV` (default `production`) names the server's environment. `docker.sh BRAND --env staging` writes `STACK_ENV=staging` and `COMPOSE_ENV_FILES=.env,.env.staging,.env.secrets` to `~/.bashrc`: compose reads the files in that order and a later file wins. The scripts that source `.env` (`install_magento.sh`, `web_directory.sh`, `opensearch/create_user.sh`, `opensearch/os`, `rabbitmq/create_user.sh`) load `.env.ENV` after it too.
+`STACK_ENV` (default `production`) names the server's environment. `docker.sh BRAND --env staging` writes `STACK_ENV=staging` and `COMPOSE_ENV_FILES=.env,.env.staging,.env.secrets` to `~/.bashrc`: compose reads the files in that order and a later file wins. The scripts that source `.env` (`install_magento.sh`, `web_directory.sh`, `opensearch/create_user.sh`, `opensearch/os`, `rabbitmq/create_user.sh`, `opcache.sh`) load `.env.ENV` after it too.
 
 - `DOMAIN` is not built into the nginx image: compose renders `server_name`, the shop domain, the CORS origin and the store code maps from it at `up` (`configs` in `docker-compose.yml`, Docker Compose 2.23.1 or later). Compose cannot copy configs into a read-only container, so the one-shot service `nginx-runtime` (the nginx image, `nginx -v`) receives them in the `nginx-runtime` volume and exits (`Exited (0)` in `doco ps -a` is expected); nginx mounts that volume read-only at `/etc/nginx/runtime/` and has no shell. A changed `DOMAIN` recreates both on the next `up`, no rebuild. Varnish and php read `DOMAIN` from their environment.
 - A value built into an image (an `ARG` of a Dockerfile: `ADMIN_PATH`, `PROFILER`, `TIMEZONE`, `BRAND`, ...) is the same in every environment. `scripts/check_env_overrides.sh` fails the release when `.env.staging` sets one.
