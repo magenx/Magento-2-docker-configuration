@@ -5,8 +5,11 @@
 # never on a command line.
 set -euo pipefail
 . .env
+# the environment's .env.ENV overrides .env (STACK_ENV from ~/.bashrc, see docker.sh)
+[ ! -f ".env.${STACK_ENV:-production}" ] || . ".env.${STACK_ENV:-production}"
 . .env.secrets
-export COMPOSE_ENV_FILES=.env,.env.secrets
+ENV_OVERRIDE=".env.${STACK_ENV:-production}"
+export COMPOSE_ENV_FILES=".env$([ ! -f "${ENV_OVERRIDE}" ] || echo ",${ENV_OVERRIDE}"),.env.secrets"
 
 AUTH=$(printf 'admin:%s' "${OPENSEARCH_ADMIN_PASSWORD}" | base64 -w0)
 

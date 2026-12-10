@@ -9,7 +9,9 @@ name: release
 # keeps its tag and digest from an earlier release and is not rebuilt.
 #
 # Build runs only in repos with variable BUILD_IMAGES=true. It needs:
-#   - .env with the shop settings and nginx/templates committed to the repo
+#   - .env with the shop settings and nginx/templates committed to the repo; images are built from .env only and
+#     run in every environment, a committed .env.ENV (e.g. .env.staging) overrides values at start, never ARGs
+#     of a Dockerfile (scripts/check_env_overrides.sh)
 #   - variable BUILD_RUNNER: runner with the server arch, default ubuntu-latest (amd64), ubuntu-24.04-arm for arm64
 #   - variable BUILD_EPOCH (optional): bump it to rebuild all images, picks up unpinned apt and download updates
 #   - secrets DHI_USER, DHI_PAT: dhi.io login
@@ -67,6 +69,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # images are built from .env only and run in every environment (.env.staging overrides at start)
+      - name: Check environment overrides
+        run: bash scripts/check_env_overrides.sh
 
       - name: Install syft and trivy
         run: |
