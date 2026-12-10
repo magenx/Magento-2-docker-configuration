@@ -62,7 +62,7 @@ x-hardening: &hardening
     - ALL
   security_opt:
     - no-new-privileges:true
-  pids_limit: 1024
+  pids_limit: ${CONTAINER_PIDS_LIMIT:-1024}
 
 # -----------------------------------------------------------------------------------------------------------------------
 #  Services configuration parameters
@@ -266,7 +266,7 @@ services:
       - rabbitmq:/var/lib/rabbitmq
       - rabbitmq-logs:/var/log/rabbitmq
     restart: unless-stopped
-    mem_limit: 1G
+    mem_limit: ${RABBITMQ_MEM_LIMIT:-1G}
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       <<: *healthcheck_default

@@ -137,7 +137,7 @@ What happens on build:
 - **adminer** (profile `adminer`) is the `adminer` target of the php image: php-fpm with the MySQL-only Adminer file.
 - **varnish** gets `vmod_dynamic` compiled.
 - **opensearch** gets `analysis-icu` and `analysis-phonetic` plugins.
-- **valkey** builds 2 targets: `cache` (volatile) and `session` (RDB + AOF persistence).
+- **valkey** builds 2 targets: `cache` (volatile, `allkeys-lru`) and `session` (RDB + AOF persistence, `noeviction`: a full session store fails new writes instead of logging shoppers out, so size `VALKEY_SESSION_SIZE` with headroom).
 
 Watch startup, wait for all health checks to show `healthy`:
 ```
