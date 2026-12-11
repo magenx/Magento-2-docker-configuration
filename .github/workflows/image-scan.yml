@@ -73,10 +73,13 @@ jobs:
             cat "$RUNNER_TEMP/scan.md"
           } > "$RUNNER_TEMP/report.md"
           cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          # fixable CVE rows of scan_images.sh (any id prefix); exit code 2 (a scan failed) hides exit code 1,
+          # so findings in the images that did scan are read from the report
+          grep -E '^\| [^|]+ \| (CRITICAL|HIGH) \|' "$RUNNER_TEMP/scan.md" > "$RUNNER_TEMP/fixable.txt" || true
           findings=false
-          [ "${scan_rc}" -eq 1 ] && findings=true
+          { [ "${scan_rc}" -eq 1 ] || [ -s "$RUNNER_TEMP/fixable.txt" ]; } && findings=true
           # rows of the fixable CVEs, the issue is commented only when they change
-          hash=$( { grep -E '^\| (CVE|GHSA)-' "$RUNNER_TEMP/scan.md" || true; } | sort | sha256sum | cut -c1-16)
+          hash=$(sort "$RUNNER_TEMP/fixable.txt" | sha256sum | cut -c1-16)
           {
             echo "findings=${findings}"
             echo "hash=${hash}"
@@ -84,12 +87,12 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Update the image-cve issue
-        # a failed scan proves nothing either way, leave the issue as it is
-        if: steps.scan.outputs.findings != '' && steps.scan.outputs.scan_rc != '2'
+        if: steps.scan.outputs.findings != ''
         env:
           TAG: ${{ steps.release.outputs.tag }}
           FINDINGS: ${{ steps.scan.outputs.findings }}
           HASH: ${{ steps.scan.outputs.hash }}
+          SCAN_RC: ${{ steps.scan.outputs.scan_rc }}
         run: |
           issue=$(gh issue list --repo "${GITHUB_REPOSITORY}" --label "${LABEL}" --state open \
             --json number --jq '.[0].number // empty' 2>/dev/null || true)
@@ -110,7 +113,8 @@ jobs:
                   --body "Findings changed in the nightly scan of ${TAG}, see the issue description."
               fi
             fi
-          elif [ -n "${issue}" ]; then
+          elif [ -n "${issue}" ] && [ "${SCAN_RC}" = 0 ]; then
+            # close only after a complete scan: a failed scan proves nothing about the images it missed
             gh issue close "${issue}" --repo "${GITHUB_REPOSITORY}" --reason completed \
               --comment "Clean nightly scan of ${TAG}: no fixable CRITICAL or HIGH CVEs."
           fi

@@ -5,7 +5,6 @@ ARG NGINX_DEV_IMAGE
 FROM ${NGINX_DEV_IMAGE} AS build
 
 ARG BRAND
-ARG DOMAIN
 ARG PHP_USER
 ARG PHP_FPM
 ARG TIMEZONE
@@ -67,7 +66,8 @@ RUN <<EOF
     target_file="/etc/nginx/${relative_path%.template}";
     target_dir=$(dirname "$target_file");
     mkdir -p "$target_dir";
-    envsubst '${BRAND} ${DOMAIN} ${PHP_FPM} ${TIMEZONE} ${PROFILER} ${RESOLVER} ${MAGENTO_ROOT_PATH} ${ADMIN_PATH}' \
+    # DOMAIN is not rendered here: it differs per environment, compose renders it at up (runtime/*.conf, nginx-runtime volume)
+    envsubst '${BRAND} ${PHP_FPM} ${TIMEZONE} ${PROFILER} ${RESOLVER} ${MAGENTO_ROOT_PATH} ${ADMIN_PATH}' \
     < "$template" > "$target_file";
     echo "Processed: $template -> $target_file";
   done

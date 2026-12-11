@@ -24,10 +24,14 @@ map $uri $writelog {
 #  ${PROFILER} "true";
 #}
 
+## Shop domain: DOMAIN from .env (or the .env.ENV override), rendered by compose when the container starts
+## (configs in docker-compose.yml), so one image serves every environment
+include runtime/shop_domain.conf;
+
 ## CORS headers
 map $http_origin $cors_origin {
     default "";
-  ~*.${DOMAIN}$ $http_origin;
+  include runtime/cors_origin.conf;
 }
 
 ## Location http auth
@@ -53,12 +57,12 @@ geo $deny_ip {
 ## Multi shop code configuration
 map $http_host $mage_run_code {
     hostnames;
-  .${DOMAIN} default;
+  include runtime/mage_run_code.conf;
 }
 
 map $http_host $mage_run_type {
     hostnames;
-  .${DOMAIN} store;
+  include runtime/mage_run_type.conf;
 }
 
 ## Sitemap configuration

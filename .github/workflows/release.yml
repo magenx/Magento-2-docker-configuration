@@ -5,11 +5,17 @@ name: release
 # the digests of all images are attached to the release as docker-compose.release.yml
 # and the release is published (immutable when release immutability is on).
 #
+# Re-running a failed release run uses the workflow file of its own commit, so a fix to this file is not
+# in the re-run. ci:, chore:, docs: and similar commits do not open a release PR; to release such a fix, merge a
+# commit with a "Release-As: x.y.z" footer.
+#
 # Images are tagged by fingerprint (scripts/image_fingerprint.sh): an image whose inputs did not change
 # keeps its tag and digest from an earlier release and is not rebuilt.
 #
 # Build runs only in repos with variable BUILD_IMAGES=true. It needs:
-#   - .env with the shop settings and nginx/templates committed to the repo
+#   - .env with the shop settings and nginx/templates committed to the repo; images are built from .env only and
+#     run in every environment, a committed .env.ENV (e.g. .env.staging) overrides values at start, never ARGs
+#     of a Dockerfile (scripts/check_env_overrides.sh)
 #   - variable BUILD_RUNNER: runner with the server arch, default ubuntu-latest (amd64), ubuntu-24.04-arm for arm64
 #   - variable BUILD_EPOCH (optional): bump it to rebuild all images, picks up unpinned apt and download updates
 #   - secrets DHI_USER, DHI_PAT: dhi.io login
@@ -68,6 +74,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # images are built from .env only and run in every environment (.env.staging overrides at start)
+      - name: Check environment overrides
+        run: bash scripts/check_env_overrides.sh
+
       - name: Install syft and trivy
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
@@ -92,12 +102,13 @@ jobs:
           done < "$RUNNER_TEMP/build.secrets"
           cat "$RUNNER_TEMP/build.secrets" >> .env.secrets
           # every value baked into images must come from BUILD_SECRETS and be set;
-          # report key names only, never values
+          # report key names only, never values, and mask the values in the log
           for key in OPENSEARCH_ADMIN_PASSWORD ADMIN_PATH PROFILER; do
             grep -q "^${key}=" "$RUNNER_TEMP/build.secrets" \
               || { echo "::error::BUILD_SECRETS must contain ${key}"; exit 1; }
             value=$(set -a; . ./.env.secrets; printf '%s' "${!key:-}")
             [ -n "${value}" ] || { echo "::error::${key} in BUILD_SECRETS has an empty value"; exit 1; }
+            echo "::add-mask::${value}"
           done
 
       - name: Login to dhi.io
@@ -162,6 +173,20 @@ jobs:
               build+=("${svc}")
             fi
           done < "$RUNNER_TEMP/fingerprints.txt"
+          # services that run an image another service builds (nginx-runtime runs the nginx image) get its ref,
+          # so the stack test and docker-compose.release.yml pin them to the same digest
+          config=$(docker compose -f docker-compose.yml --profile '*' config --format json)
+          aliases=$(jq -r '[.services | to_entries[]] as $all
+            | $all[] | select(.value.build) as $built
+            | $all[] | select((.value.build | not) and .value.image == $built.value.image)
+            | "\(.key) \($built.key)"' <<< "${config}")
+          while read -r alias svc; do
+            [ -n "${alias}" ] || continue
+            ref=$(awk -v s="${svc}" '$1 == s { print $2 }' "$RUNNER_TEMP/images.txt")
+            [ -n "${ref}" ] || { echo "::error::${alias} runs the image of ${svc}, which has no fingerprint"; exit 1; }
+            printf '  %s:\n    image: %s\n' "${alias}" "${ref}" >> "${images}"
+            echo "${alias} ${ref}" >> "$RUNNER_TEMP/images.txt"
+          done <<< "${aliases}"
           cat "${images}"
           echo "build: ${build[*]:-none}, reuse: ${pull[*]:-none}"
           {

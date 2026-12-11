@@ -73,14 +73,15 @@ curl -Lo docker.sh https://raw.githubusercontent.com/magenx/Magento-2-docker-con
 ```
 curl -LO magenx.sh/docker.sh && . docker.sh BRAND
 ```
+Options: `--env ENV` for a server of another environment, e.g. `--env staging` (see [Environments](#environments)), `--non-interactive` for cloud-init and other unattended installs (accepts the terms, opens no editor, keeps old config files on apt upgrade).
 
 What the script does, in order:
-1. Asks you to agree to the terms.
+1. Asks you to agree to the terms (not with `--non-interactive`).
 2. Writes `/etc/docker/daemon.json` with `"userns-remap": "default"`.
 3. Adds the official Docker apt repo, upgrades the system and installs `docker-ce`, `buildx`, `compose` plugin, plus `git vim screen syslog-ng-core ufw apache2-utils acl`.
-4. Adds alias `doco='docker compose'` and `export COMPOSE_ENV_FILES=.env,.env.secrets` to `~/.bashrc`, so compose loads both env files in every shell (`screen`, `su` without `-` too), and makes `~/.bash_profile` source `~/.bashrc` for login shells.
+4. Adds alias `doco='docker compose'` to `~/.bashrc` and makes `~/.bash_profile` source `~/.bashrc` for login shells.
 5. Clones this repository into `/opt/BRAND/docker` and moves you there.
-6. Copies `.env.template` to `.env` and `.env.secrets.template` to `.env.secrets` and **opens both in `vim`** (see Step 2).
+6. Copies `.env.template` to `.env` (unless the repository has a committed `.env`) and `.env.secrets.template` to `.env.secrets`. Adds `export STACK_ENV=ENV` and `export COMPOSE_ENV_FILES=.env[,.env.ENV],.env.secrets` to `~/.bashrc`, so compose loads the env files in every shell (`screen`, `su` without `-` too). Then **opens them in `vim`** (see Step 2).
 7. `scripts/random_generator.sh` appends random passwords for all services, plus a random admin path and profiler key, to `.env.secrets`.
 8. `scripts/web_directory.sh` creates the `/opt/BRAND/magento` release layout, first release folder and `current` symlink, sets owner `165532`, permissions and ACL.
 9. Tightens permissions on `/opt/BRAND/docker`, sets `.env.secrets` to `600` and raises kernel key limits (`/etc/sysctl.d/99-docker-maxkeys.conf`).
@@ -136,7 +137,7 @@ What happens on build:
 - **adminer** (profile `adminer`) is the `adminer` target of the php image: php-fpm with the MySQL-only Adminer file.
 - **varnish** gets `vmod_dynamic` compiled.
 - **opensearch** gets `analysis-icu` and `analysis-phonetic` plugins.
-- **valkey** builds 2 targets: `cache` (volatile) and `session` (RDB + AOF persistence).
+- **valkey** builds 2 targets: `cache` (volatile, `allkeys-lru`) and `session` (RDB + AOF persistence, `noeviction`: a full session store fails new writes instead of logging shoppers out, so size `VALKEY_SESSION_SIZE` with headroom).
 
 Watch startup, wait for all health checks to show `healthy`:
 ```
@@ -263,6 +264,11 @@ doco exec -it nginx nginx -t
 ```
 . .env.secrets && doco exec -T -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb mariadb -uroot BRAND < backup.sql
 ```
+- PHP OPcache of the running php-fpm (`opcache_get_status` / `opcache_reset` over FastCGI with [cachetool](https://github.com/gordalina/cachetool), installed by `docker.sh`; on an existing server run `bash scripts/install_tools.sh cachetool` once), e.g. after a release symlink switch. As root, from `/opt/BRAND/docker`:
+```
+bash scripts/opcache.sh opcache:status
+bash scripts/opcache.sh opcache:reset
+```
 - Rebuild one service after config change:
 ```
 doco up -d --build nginx
@@ -295,6 +301,22 @@ Repository setup:
 - Secret `BUILD_SECRETS`: the lines from the server `.env.secrets` that are built into images: `OPENSEARCH_ADMIN_PASSWORD`, `ADMIN_PATH`, `PROFILER`. All other passwords in CI are throwaway values.
 - Settings > Actions > General: allow GitHub Actions to create pull requests (release-please).
 - Settings > General > Releases: enable release immutability, so a published release and its lock file cannot change.
+
+### Environments
+The images are built once from `.env` and run in every environment (production, staging, ...). What differs per environment is read when the containers start:
+
+| File | Committed | Loaded on |
+|---|---|---|
+| `.env` | yes | every server, the production settings |
+| `.env.staging` | yes | staging servers, after `.env`: only the values that differ, e.g. `DOMAIN` |
+| `.env.secrets` | no | every server, its own passwords |
+
+`STACK_ENV` (default `production`) names the server's environment. `docker.sh BRAND --env staging` writes `STACK_ENV=staging` and `COMPOSE_ENV_FILES=.env,.env.staging,.env.secrets` to `~/.bashrc`: compose reads the files in that order and a later file wins. The scripts that source `.env` (`install_magento.sh`, `web_directory.sh`, `opensearch/create_user.sh`, `opensearch/os`, `rabbitmq/create_user.sh`, `opcache.sh`) load `.env.ENV` after it too.
+
+- `DOMAIN` is not built into the nginx image: compose renders `server_name`, the shop domain, the CORS origin and the store code maps from it at `up` (`configs` in `docker-compose.yml`, Docker Compose 2.23.1 or later). Compose cannot copy configs into a read-only container, so the one-shot service `nginx-runtime` (the nginx image, `nginx -v`) receives them in the `nginx-runtime` volume and exits (`Exited (0)` in `doco ps -a` is expected); nginx mounts that volume read-only at `/etc/nginx/runtime/` and has no shell. A changed `DOMAIN` recreates both on the next `up`, no rebuild. Varnish and php read `DOMAIN` from their environment.
+- A value built into an image (an `ARG` of a Dockerfile: `ADMIN_PATH`, `PROFILER`, `TIMEZONE`, `BRAND`, ...) is the same in every environment. `scripts/check_env_overrides.sh` fails the release when `.env.staging` sets one.
+- Outside this repository: point the staging host name at the staging server or load balancer, and set Magento's base URLs on the staging database to it.
+- New environment: commit `.env.ENV`, then `docker.sh BRAND --env ENV` on its servers.
 
 Deploy a release on the server (`.env` and `.env.secrets` stay on the server, `docker login ghcr.io` with a classic PAT with `read:packages`):
 ```

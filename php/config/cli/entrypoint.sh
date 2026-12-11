@@ -1,19 +1,23 @@
 #!/bin/sh
 set -e
 
-# If first argument is "n98", run n98-magerun2
-if [ "$1" = "n98" ]; then
-  shift
-  exec /bin/sh -c "php /usr/local/bin/n98-magerun2 $*"
-  exit $?
-fi
+# Arguments go to the command as they are, never re-parsed by a shell: a value
+# with spaces, quotes, &, ; or $ reaches bin/magento, n98-magerun2 or composer
+# intact and runs nothing. For ${VAR} expanded from the container environment,
+# use: doco run --rm --entrypoint /bin/sh magento -c '...'
 
-# If first argument is "composer", run composer
-if [ "$1" = "composer" ]; then
-  shift
-  exec /bin/sh -c "php /usr/local/bin/composer $*"
-  exit $?
-fi
+case "$1" in
+  # n98 <args>: n98-magerun2
+  n98)
+    shift
+    exec php /usr/local/bin/n98-magerun2 "$@"
+    ;;
+  # composer <args>: composer
+  composer)
+    shift
+    exec php /usr/local/bin/composer "$@"
+    ;;
+esac
 
 # For any other command, default to bin/magento
-exec /bin/sh -c "php bin/magento $*"
+exec php bin/magento "$@"

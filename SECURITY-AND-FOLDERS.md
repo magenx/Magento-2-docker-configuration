@@ -48,8 +48,8 @@ ACL: u:UID:rwX,g:UID:rwX,o::-
 ### 6. **Container Security Hardening**
 - **ulimits**: Increased file descriptors (65536) and memlock (-1)
 - **capabilities**: all dropped (`cap_drop: ALL`), `no-new-privileges:true`
-- **read-only root filesystem**: `read_only: true` on all containers, writable paths are volumes or tmpfs only
-- **pids_limit**: 1024 processes per container
+- **read-only root filesystem**: `read_only: true` on all containers, writable paths are volumes or tmpfs only. The one exception is the one-shot `nginx-runtime` (no network, exits after `nginx -v`): compose copies the per-environment nginx settings (`DOMAIN`) into its volume, which compose cannot do in a read-only container; nginx mounts that volume read-only
+- **pids_limit**: `CONTAINER_PIDS_LIMIT` (default 1024) processes per container
 - **read-only mounts**: Application code mounted read-only for nginx and php-fpm
 - **tmpfs**: `/tmp` on every container (owner `DHI_STACK_UID`, mode 1770), Varnish working dir (256MB, mode 1770)
 - **no privileged mode**: All containers run unprivileged
@@ -149,6 +149,7 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro       # Read-only releases
   - ${CONTAINER_DATA_PATH}/nginx/log:/var/log/nginx               # Logs
   - ${CONTAINER_DATA_PATH}/nginx/cache:/var/cache/nginx           # Cache
+  - nginx-runtime:/etc/nginx/runtime:ro                           # DOMAIN settings, written by nginx-runtime
 ```
 
 #### Magento Container (CLI/Deployment)

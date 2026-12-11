@@ -62,7 +62,7 @@ x-hardening: &hardening
     - ALL
   security_opt:
     - no-new-privileges:true
-  pids_limit: 1024
+  pids_limit: ${CONTAINER_PIDS_LIMIT:-1024}
 
 # -----------------------------------------------------------------------------------------------------------------------
 #  Services configuration parameters
@@ -266,7 +266,7 @@ services:
       - rabbitmq:/var/lib/rabbitmq
       - rabbitmq-logs:/var/log/rabbitmq
     restart: unless-stopped
-    mem_limit: 1G
+    mem_limit: ${RABBITMQ_MEM_LIMIT:-1G}
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       <<: *healthcheck_default
@@ -351,7 +351,6 @@ services:
         BUSYBOX_IMAGE:
         COMPOSER_IMAGE:
         BRAND:
-        DOMAIN:
         ADMIN_PATH:
         MAGENTO_ROOT_PATH:
         DHI_STACK_UID:
@@ -435,6 +434,35 @@ services:
     <<: [*ulimits, *logger, *hardening]
 
 # -----------------------------------------------------------------------------------------------------------------------
+#  Nginx settings that differ per environment: compose copies the configs (rendered from DOMAIN of .env and the
+#  .env.ENV override) into the nginx-runtime volume and the container exits. Compose cannot copy configs into a
+#  read_only container, so this one-shot is not read_only; nginx mounts the volume read-only. Same image as nginx,
+#  pinned with it in docker-compose.release.yml.
+# -----------------------------------------------------------------------------------------------------------------------
+  nginx-runtime:
+    container_name: nginx-runtime
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-nginx:${IMAGE_TAG:?}
+    entrypoint: ["nginx"]
+    command: ["-v"]
+    network_mode: none
+    restart: "no"
+    volumes:
+      - nginx-runtime:/etc/nginx/runtime
+    configs:
+      - source: nginx_server_name
+        target: /etc/nginx/runtime/server_name.conf
+      - source: nginx_shop_domain
+        target: /etc/nginx/runtime/shop_domain.conf
+      - source: nginx_cors_origin
+        target: /etc/nginx/runtime/cors_origin.conf
+      - source: nginx_mage_run_code
+        target: /etc/nginx/runtime/mage_run_code.conf
+      - source: nginx_mage_run_type
+        target: /etc/nginx/runtime/mage_run_type.conf
+    <<: [*logger, *hardening]
+    read_only: false
+
+# -----------------------------------------------------------------------------------------------------------------------
 #  Nginx is an open source reverse proxy server for HTTP, HTTPS
 # -----------------------------------------------------------------------------------------------------------------------                   
   nginx:
@@ -460,6 +488,11 @@ services:
         condition: service_healthy
       php:
         condition: service_started
+      nginx-runtime:
+        condition: service_completed_successfully
+    # a changed DOMAIN recreates nginx-runtime (new configs) and, through this label, nginx, which reads them at start
+    labels:
+      com.magenx.nginx.domain: "${DOMAIN:?}"
     expose:
       - "${NGINX_PORT}"
     networks:
@@ -471,6 +504,8 @@ services:
       - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro
       - nginx-logs:/var/log/nginx
       - nginx-cache:/var/cache/nginx
+      # DOMAIN is not built into the image: runtime/*.conf, rendered by nginx-runtime
+      - nginx-runtime:/etc/nginx/runtime:ro
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     restart: unless-stopped
     healthcheck:
@@ -663,6 +698,7 @@ volumes:
   rabbitmq-logs:
   nginx-cache:
   nginx-logs:
+  nginx-runtime:
 
 # -----------------------------------------------------------------------------------------------------------------------
 #   Build secrets
@@ -671,3 +707,27 @@ volumes:
 secrets:
   opensearch_admin_password:
     environment: OPENSEARCH_ADMIN_PASSWORD
+
+# -----------------------------------------------------------------------------------------------------------------------
+#   nginx settings that differ per environment, rendered from DOMAIN by compose into the nginx-runtime volume.
+#   Images are built once for every environment, so DOMAIN cannot be built into them. $$ is a literal $ for nginx.
+# -----------------------------------------------------------------------------------------------------------------------
+
+configs:
+  nginx_server_name:
+    content: |
+      server_name ${DOMAIN:?};
+  nginx_shop_domain:
+    content: |
+      map $$host $$shop_domain {
+        default "${DOMAIN:?}";
+      }
+  nginx_cors_origin:
+    content: |
+      ~*.${DOMAIN:?}$$ $$http_origin;
+  nginx_mage_run_code:
+    content: |
+      .${DOMAIN:?} default;
+  nginx_mage_run_type:
+    content: |
+      .${DOMAIN:?} store;

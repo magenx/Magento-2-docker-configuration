@@ -29,7 +29,42 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
-BRAND=$1
+# Usage: docker.sh BRAND [--env ENV] [--non-interactive]
+# --env ENV (or STACK_ENV, default production): the environment of this server. Loads the committed .env.ENV
+#   after .env (e.g. .env.staging), see README, Environments
+# --non-interactive (or MAGENX_NONINTERACTIVE=1), for cloud-init and other unattended installs:
+#   accepts the terms, opens no editor and keeps old config files on apt upgrade. Any failure stops the install.
+BRAND=""
+NONINTERACTIVE="${MAGENX_NONINTERACTIVE:-}"
+STACK_ENV="${STACK_ENV:-production}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --non-interactive) NONINTERACTIVE=1 ;;
+    --env)
+      if [ "$#" -lt 2 ]; then
+        echo "--env needs an environment, e.g. --env staging"
+        exit 1
+      fi
+      STACK_ENV="$2"
+      shift ;;
+    --env=*) STACK_ENV="${1#--env=}" ;;
+    -*) echo "Unknown option: $1"; exit 1 ;;
+    *) BRAND="$1" ;;
+  esac
+  shift
+done
+if [ -z "${BRAND}" ]; then
+  echo "Usage: docker.sh BRAND [--env ENV] [--non-interactive]"
+  exit 1
+fi
+if ! [[ "${STACK_ENV}" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+  echo "Invalid environment: '${STACK_ENV}'"
+  exit 1
+fi
+
+# cloud-init runs commands without HOME: ~/.bashrc needs it
+HOME="${HOME:-$(getent passwd root | cut -d: -f6)}"
+export HOME
 
 _space 1
 YELLOWTXT "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
@@ -46,14 +81,19 @@ YELLOWTXT "THIS SCRIPT IS JUST A TEMPLATE AND COULD CONTAIN MISTAKES."
 _space 1
 YELLOWTXT "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
 _space 2
-_echo "[?] Do you agree to these terms ?  [y/n][y]: "
-read terms_agree
-if [ "${terms_agree}" == "y" ]; then
-    terms_agreed=true
-  else
-    echo "Going out."
-    _space 1
-  exit 1
+if [ -n "${NONINTERACTIVE}" ]; then
+  echo "--non-interactive: terms accepted"
+  terms_agreed=true
+else
+  _echo "[?] Do you agree to these terms ?  [y/n][y]: "
+  read terms_agree
+  if [ "${terms_agree}" == "y" ]; then
+      terms_agreed=true
+    else
+      echo "Going out."
+      _space 1
+    exit 1
+  fi
 fi
 
 echo "Configuring /etc/docker/daemon.json"
@@ -80,15 +120,17 @@ chmod a+r /etc/apt/keyrings/docker.asc
 echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID} \
   ${VERSION_CODENAME} stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null
 
-apt-get update && apt-get upgrade -y
-apt-get -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin screen vim syslog-ng-core git ufw apache2-utils acl
+APT_OPTIONS=()
+# no conffile questions without a terminal: keep the local version
+[ -z "${NONINTERACTIVE}" ] || APT_OPTIONS=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+apt-get update && apt-get "${APT_OPTIONS[@]}" upgrade -y
+apt-get "${APT_OPTIONS[@]}" -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin screen vim syslog-ng-core git ufw apache2-utils acl
 
 echo ""
 echo "Update docker compose alias"
 echo "alias for docker compose command = [ doco ]"
 # ~/.bashrc covers non-login shells too (screen, su without -); login shells source it from ~/.bash_profile
 grep -qxF "alias doco='docker compose'" ~/.bashrc 2>/dev/null || echo "alias doco='docker compose'" >> ~/.bashrc
-grep -qxF "export COMPOSE_ENV_FILES=.env,.env.secrets" ~/.bashrc 2>/dev/null || echo "export COMPOSE_ENV_FILES=.env,.env.secrets" >> ~/.bashrc
 grep -qF '.bashrc' ~/.bash_profile 2>/dev/null || echo '[ -f ~/.bashrc ] && . ~/.bashrc' >> ~/.bash_profile
 source ~/.bashrc
 
@@ -101,13 +143,39 @@ echo ""
 echo "Clone docker compose configuration"
 git clone https://github.com/magenx/Magento-2-docker-configuration.git .
 
-mv .env.template .env
+# a per-customer repository commits .env with the shop settings, only create it when missing
+[ -f .env ] || mv .env.template .env
 mv .env.secrets.template .env.secrets
-vim .env .env.secrets
+
+# .env.ENV overrides .env for this environment (production has none by default)
+ENV_FILES=".env"
+ENV_OVERRIDE=".env.${STACK_ENV}"
+if [ -f "${ENV_OVERRIDE}" ]; then
+  ENV_FILES=".env ${ENV_OVERRIDE}"
+elif [ "${STACK_ENV}" != "production" ]; then
+  if [ -n "${NONINTERACTIVE}" ]; then
+    YELLOWTXT "--env ${STACK_ENV} needs a committed ${ENV_OVERRIDE}: without it the server would run with the production settings of .env"
+    exit 1
+  fi
+  YELLOWTXT "${ENV_OVERRIDE} is missing: this ${STACK_ENV} server uses the settings of .env, commit ${ENV_OVERRIDE} with its own DOMAIN"
+fi
+# compose reads them in this order, a later file wins; scripts and new shells get the same through ~/.bashrc
+COMPOSE_ENV_FILES="$(tr ' ' ',' <<< "${ENV_FILES}"),.env.secrets"
+sed -i '/^export STACK_ENV=/d; /^export COMPOSE_ENV_FILES=/d' ~/.bashrc
+echo "export STACK_ENV=${STACK_ENV}" >> ~/.bashrc
+echo "export COMPOSE_ENV_FILES=${COMPOSE_ENV_FILES}" >> ~/.bashrc
+export STACK_ENV COMPOSE_ENV_FILES
+
+# shellcheck disable=SC2086 # ENV_FILES is a list of file names
+[ -n "${NONINTERACTIVE}" ] || vim ${ENV_FILES} .env.secrets
 
 echo ""
 echo "Generating random passwords and paths"
 bash scripts/random_generator.sh
+
+echo ""
+echo "cachetool for scripts/opcache.sh"
+bash scripts/install_tools.sh cachetool
 
 echo ""
 echo "Generating app web directory"
