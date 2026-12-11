@@ -84,26 +84,12 @@ Containers monitored with health checks:
 
 ## Mounted Folders Structure
 
+Service data (MariaDB, OpenSearch, Valkey, RabbitMQ, nginx logs and cache) is in docker named volumes (`docker volume ls`), not under `/opt/magenx/`.
+
 ### Root Directory: `/opt/magenx/`
 
 ```
 /opt/magenx/
-├── data/                              # Persistent data for services
-│   ├── mariadb/                       # MariaDB database files (UID 103306)
-│   │   └── /var/lib/mysql            # Mounted to container
-│   ├── opensearch/                    # OpenSearch data (UID 109200)
-│   │   ├── /usr/share/opensearch/data
-│   │   └── logs/                      # OpenSearch logs
-│   ├── redis-cache/                   # Redis cache data (UID 106380)
-│   │   └── /data                      # Mounted to container
-│   ├── redis-session/                 # Redis session data (UID 106379)
-│   │   └── /data                      # Mounted to container
-│   ├── rabbitmq/                      # RabbitMQ data (UID 105672)
-│   │   └── /var/lib/rabbitmq         # Mounted to container
-│   └── nginx/                         # Nginx runtime data (UID 108080)
-│       ├── log/                       # Access and error logs
-│       └── cache/                     # Nginx cache directory
-│
 ├── magento/                           # Magento application root
 │   ├── public/                        # Public web root symlink
 │   │   └── current -> releases/202509182334  # Symlink to active release
@@ -147,8 +133,8 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var:ro   # Read-only runtime
   - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media:ro  # Read-only media
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro       # Read-only releases
-  - ${CONTAINER_DATA_PATH}/nginx/log:/var/log/nginx               # Logs
-  - ${CONTAINER_DATA_PATH}/nginx/cache:/var/cache/nginx           # Cache
+  - nginx-logs:/var/log/nginx                                     # Logs (named volume)
+  - nginx-cache:/var/cache/nginx                                  # Cache (named volume)
   - nginx-runtime:/etc/nginx/runtime:ro                           # DOMAIN settings, written by nginx-runtime
 ```
 
@@ -179,28 +165,28 @@ volumes:
 #### MariaDB Container
 ```yaml
 volumes:
-  - ${CONTAINER_DATA_PATH}/mariadb:/var/lib/mysql                 # Database files
+  - mariadb:/var/lib/mysql                                        # Database files (named volume)
   - ./mariadb/config:/etc/mysql/conf.d:ro               # Read-only config
 ```
 
 #### OpenSearch Container
 ```yaml
 volumes:
-  - ${CONTAINER_DATA_PATH}/opensearch:/usr/share/opensearch/data  # Data files
-  - ${CONTAINER_DATA_PATH}/opensearch/logs:/usr/share/opensearch/logs  # Logs
+  - opensearch:/usr/share/opensearch/data                         # Data files (named volume)
+  - opensearch-logs:/usr/share/opensearch/logs                    # Logs (named volume)
 ```
 
 #### Redis (Cache/Session) Containers
 ```yaml
 volumes:
-  - ${CONTAINER_DATA_PATH}/redis-cache:/data                      # Cache persistence
-  - ${CONTAINER_DATA_PATH}/redis-session:/data                    # Session persistence
+  - valkey-cache:/data                                            # Cache persistence (named volume)
+  - valkey-session:/data                                          # Session persistence (named volume)
 ```
 
 #### RabbitMQ Container
 ```yaml
 volumes:
-  - ${CONTAINER_DATA_PATH}/rabbitmq:/var/lib/rabbitmq             # Queue data
+  - rabbitmq:/var/lib/rabbitmq                                    # Queue data (named volume)
 ```
 
 #### Varnish Container
@@ -219,7 +205,6 @@ volumes:
 
 ### Paths
 - `DOCKER_CONFIG_ROOT`: `/opt/magenx` (default)
-- `CONTAINER_DATA_PATH`: `${DOCKER_CONFIG_ROOT}/data`
 - `MAGENTO_ROOT_PATH`: `${DOCKER_CONFIG_ROOT}/magento`
 - `CURRENT_SYMLINK`: `public/current` (active deployment)
 
