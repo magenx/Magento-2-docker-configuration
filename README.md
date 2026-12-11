@@ -166,16 +166,16 @@ What the script does:
 4. `composer install`.
 5. Asks `Execute magento setup:install? [y/n]`. With `y` it installs Magento connected to mariadb, valkey `session` + `cache`, rabbitmq and opensearch, admin user `admin` with random password.
 
-> Save the admin password shown in the output. Then move the admin to the private hostname, see [Magento admin URL](#magento-admin-url). Until then the admin is on `https://DOMAIN/ADMIN_PATH` (`ADMIN_PATH` is in `.env.secrets`) for the addresses in `nginx/templates/ipset/allow.conf` only.
+> Save the admin password shown in the output. Then move the admin to the private hostname, see [Magento admin URL](#magento-admin-url). Do it right after the install: until then the admin is on `https://DOMAIN/ADMIN_PATH` (`ADMIN_PATH` is in `.env.secrets`) for everyone, nginx does not filter the admin path.
 
 <br />
 
 # :lock: Private admin access (Cloudflare)
-Magento admin, RabbitMQ management (`/rabbitmq/`) and Adminer (`/mariadb/`) on one private hostname, with no public admin path and no `ipset/allow.conf` addresses to keep up to date. cloudflared starts with the stack: the shop's DNS is on Cloudflare, so it is one more step there and admins need only a browser. Who may open which tool is decided by Cloudflare Access applications, listed in the App Launcher. The Zero Trust free plan covers 50 users.
+Magento admin, RabbitMQ management (`/rabbitmq/`) and Adminer (`/mariadb/`) on one private hostname, with no public admin path and no address allowlist to keep up to date. cloudflared starts with the stack: the shop's DNS is on Cloudflare, so it is one more step there and admins need only a browser. Who may open which tool is decided by Cloudflare Access applications, listed in the App Launcher. The Zero Trust free plan covers 50 users.
 
 cloudflared sends everything to one admin-only nginx vhost, `nginx:8081` (`nginx/templates/sites-available/private_admin.conf`), never published on the host. Varnish is not in this path, so admin pages are never cached:
 ```
- https://<private hostname>/ADMIN_PATH/  -> Magento admin (/ and paths not listed here answer 404)
+ https://<private hostname>/ADMIN_PATH/  -> Magento admin (/ answers 404, other paths go to Magento)
  https://<private hostname>/rabbitmq/    -> rabbitmq:15672   (management path_prefix, RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS)
  https://<private hostname>/mariadb/     -> adminer:9000     (php-fpm, adminer profile)
 ```
@@ -232,8 +232,8 @@ doco run --rm magento cache:flush
 ```
 . .env.secrets && doco exec -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb mariadb -uroot BRAND -e "SELECT scope, scope_id, path, value FROM core_config_data WHERE path LIKE 'web/%base%url' OR path LIKE 'admin/url/%'"
 ```
-- Leave `nginx/templates/ipset/allow.conf` empty: the admin path on `DOMAIN` then answers 403 to everyone.
-- Back to the admin on `DOMAIN`: `config:set admin/url/use_custom 0`, then run the check above. Delete the `stores` / `0` `web/secure/base_url` and `web/unsecure/base_url` rows if they still hold the private hostname, flush the cache and add the addresses to `ipset/allow.conf` again.
+- nginx does not know `ADMIN_PATH`: it is in the php environment only (`app/etc/env.php`). Magento serves the admin on the custom URL's host only, the admin path on `DOMAIN` answers 404. Check: `curl -s -o /dev/null -w '%{http_code}' https://DOMAIN/<ADMIN_PATH>/`.
+- Back to the admin on `DOMAIN`: `config:set admin/url/use_custom 0`, then run the check above. Delete the `stores` / `0` `web/secure/base_url` and `web/unsecure/base_url` rows if they still hold the private hostname, flush the cache. The admin is then public on `DOMAIN`, guarded only by the random `ADMIN_PATH` and the Magento login.
 
 <br />
 
@@ -313,7 +313,7 @@ The images are built once from `.env` and run in every environment (production, 
 
 `STACK_ENV` (default `production`) names the server's environment. `docker.sh BRAND --env staging` writes `STACK_ENV=staging` and `COMPOSE_ENV_FILES=.env,.env.staging,.env.secrets` to `~/.bashrc`: compose reads the files in that order and a later file wins. The scripts that source `.env` (`install_magento.sh`, `web_directory.sh`, `opensearch/create_user.sh`, `opensearch/os`, `rabbitmq/create_user.sh`, `opcache.sh`) load `.env.ENV` after it too.
 
-- `DOMAIN`, `MAGENTO_ROOT_PATH`, `CURRENT_SYMLINK`, `ADMIN_PATH` and `PROFILER` are not built into the nginx, php, magento and cron images. For nginx, compose renders `server_name`, the shop domain, the CORS origin and the store code maps from `DOMAIN`, the document root from `MAGENTO_ROOT_PATH`/`CURRENT_SYMLINK`, the admin locations and rate limit exemption from `ADMIN_PATH` and the profiler map keys from `PROFILER` at `up` (`configs` in `docker-compose.yml`, Docker Compose 2.23.1 or later). Compose cannot copy configs into a read-only container, so the one-shot service `nginx-runtime` (the nginx image, `nginx -v`) receives them in the `nginx-runtime` volume and exits (`Exited (0)` in `doco ps -a` is expected); nginx mounts that volume read-only at `/etc/nginx/runtime/` and has no shell. A changed value recreates both on the next `up`, no rebuild. php-fpm reads `MAGENTO_ROOT_PATH` and `CURRENT_SYMLINK` from its environment in `php-fpm.conf` and `www.conf` (`${VAR}`), cron through `/bin/sh` in `/etc/crontab`, varnish `DOMAIN` and `PROFILER`, Magento (`app/etc/env.php`) `ADMIN_PATH`.
+- `DOMAIN`, `MAGENTO_ROOT_PATH`, `CURRENT_SYMLINK`, `ADMIN_PATH` and `PROFILER` are not built into the nginx, php, magento and cron images. For nginx, compose renders `server_name`, the shop domain, the CORS origin and the store code maps from `DOMAIN`, the document root from `MAGENTO_ROOT_PATH`/`CURRENT_SYMLINK`, and the profiler map keys from `PROFILER` at `up` (`configs` in `docker-compose.yml`, Docker Compose 2.23.1 or later). Compose cannot copy configs into a read-only container, so the one-shot service `nginx-runtime` (the nginx image, `nginx -v`) receives them in the `nginx-runtime` volume and exits (`Exited (0)` in `doco ps -a` is expected); nginx mounts that volume read-only at `/etc/nginx/runtime/` and has no shell. A changed value recreates both on the next `up`, no rebuild. php-fpm reads `MAGENTO_ROOT_PATH` and `CURRENT_SYMLINK` from its environment in `php-fpm.conf` and `www.conf` (`${VAR}`), cron through `/bin/sh` in `/etc/crontab`, varnish `DOMAIN` and `PROFILER`, Magento (`app/etc/env.php`) `ADMIN_PATH`, which nginx does not use.
 - A value built into an image (an `ARG` of a Dockerfile: `TIMEZONE`, `PHP_FPM`, `BRAND` of the opensearch certificates, ...) is the same in every environment. `scripts/check_env_overrides.sh` fails the release when `.env.staging` sets one.
 - Outside this repository: point the staging host name at the staging server or load balancer, and set Magento's base URLs on the staging database to it.
 - New environment: commit `.env.ENV`, then `docker.sh BRAND --env ENV` on its servers.

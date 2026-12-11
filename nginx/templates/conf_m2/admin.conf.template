@@ -1,8 +1,0 @@
-## Admin location config, included by runtime/admin_location.conf:
-## location ~ ^/(index.php/)?ADMIN_PATH { include conf_m2/admin.conf; }
-## ADMIN_PATH is not built into the image, compose renders the location at start (configs in docker-compose.yml)
-
- include ipset/allow.conf;
- deny all;
- 
- try_files $uri $uri/ /index.php$is_args$args;

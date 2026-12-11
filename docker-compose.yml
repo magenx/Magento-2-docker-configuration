@@ -458,12 +458,6 @@ services:
         target: /etc/nginx/runtime/mage_run_type.conf
       - source: nginx_root_path
         target: /etc/nginx/runtime/root_path.conf
-      - source: nginx_admin_location
-        target: /etc/nginx/runtime/admin_location.conf
-      - source: nginx_private_admin_location
-        target: /etc/nginx/runtime/private_admin_location.conf
-      - source: nginx_admin_limit
-        target: /etc/nginx/runtime/admin_limit.conf
       - source: nginx_profiler_html
         target: /etc/nginx/runtime/profiler_html.conf
       - source: nginx_profiler_db
@@ -499,11 +493,10 @@ services:
       nginx-runtime:
         condition: service_completed_successfully
     # a changed value recreates nginx-runtime (new configs) and, through these labels, nginx, which reads them at start.
-    # ADMIN_PATH and PROFILER are secrets: docker inspect shows them here, as it does in the php and varnish env.
+    # PROFILER is a secret: docker inspect shows it here, as it does in the varnish env.
     labels:
       com.magenx.nginx.domain: "${DOMAIN:?}"
       com.magenx.nginx.root_path: "${MAGENTO_ROOT_PATH:?}/${CURRENT_SYMLINK:?}"
-      com.magenx.nginx.admin_path: "${ADMIN_PATH:?}"
       com.magenx.nginx.profiler: "${PROFILER:?}"
     expose:
       - "${NGINX_PORT}"
@@ -516,7 +509,7 @@ services:
       - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro
       - nginx-logs:/var/log/nginx
       - nginx-cache:/var/cache/nginx
-      # DOMAIN, MAGENTO_ROOT_PATH, ADMIN_PATH and PROFILER are not built into the image: runtime/*.conf, rendered by nginx-runtime
+      # DOMAIN, MAGENTO_ROOT_PATH and PROFILER are not built into the image: runtime/*.conf, rendered by nginx-runtime
       - nginx-runtime:/etc/nginx/runtime:ro
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     restart: unless-stopped
@@ -722,7 +715,7 @@ secrets:
 
 # -----------------------------------------------------------------------------------------------------------------------
 #   nginx settings that differ per project or environment, or are secrets, rendered from DOMAIN, MAGENTO_ROOT_PATH,
-#   CURRENT_SYMLINK, ADMIN_PATH and PROFILER by compose into the nginx-runtime volume.
+#   CURRENT_SYMLINK and PROFILER by compose into the nginx-runtime volume. nginx does not use ADMIN_PATH (php env only).
 #   Images are built once for every environment, so these values cannot be built into them. $$ is a literal $ for nginx.
 # -----------------------------------------------------------------------------------------------------------------------
 
@@ -747,20 +740,6 @@ configs:
   nginx_root_path:
     content: |
       default "${MAGENTO_ROOT_PATH:?}/${CURRENT_SYMLINK:?}";
-  ## ADMIN_PATH: a location regex cannot hold a variable, so the whole location is rendered here
-  nginx_admin_location:
-    content: |
-      location ~ ^/(index.php/)?${ADMIN_PATH:?} {
-        include conf_m2/admin.conf;
-      }
-  nginx_private_admin_location:
-    content: |
-      location ~ ^/(index\.php/)?(${ADMIN_PATH:?}|adminhtml)(/|$$) {
-        try_files $$uri /index.php$$is_args$$args;
-      }
-  nginx_admin_limit:
-    content: |
-      "~^0/(index\.php/)?(${ADMIN_PATH:?}|adminhtml)(/|\?|$$)" "";
   ## PROFILER: map keys, used when the profiler maps in nginx/templates/maps/magento.conf are enabled.
   ## Never empty (:?), an empty key would match every request without the header.
   nginx_profiler_html:

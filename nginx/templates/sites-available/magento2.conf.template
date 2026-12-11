@@ -9,9 +9,6 @@ server {
   ## Extra protection rules
   include conf_m2/protect.conf;
   
-  ## Protect admin path: location for ADMIN_PATH, rendered by compose at start (configs in docker-compose.yml)
-  include runtime/admin_location.conf;
-  
   ## Error pages
   include conf_m2/error_page.conf;  
 

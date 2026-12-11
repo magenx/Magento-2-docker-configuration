@@ -58,7 +58,7 @@ RUN <<EOF
     target_file="/etc/nginx/${relative_path%.template}";
     target_dir=$(dirname "$target_file");
     mkdir -p "$target_dir";
-    # DOMAIN, ADMIN_PATH, PROFILER and MAGENTO_ROOT_PATH are not rendered here: they differ per project or
+    # DOMAIN, PROFILER and MAGENTO_ROOT_PATH are not rendered here: they differ per project or
     # environment, or are secrets; compose renders them at up (runtime/*.conf, nginx-runtime volume)
     envsubst '${PHP_FPM} ${TIMEZONE} ${RESOLVER}' \
     < "$template" > "$target_file";

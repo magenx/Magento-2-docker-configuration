@@ -96,18 +96,18 @@ geo $limit_internal {
     192.168.0.0/16 1;
 }
 
+# The private admin vhost (nginx:8081, sites-available/private_admin.conf) is not rate limited:
+# one admin page fires many XHRs (mui/index/render, grids), which 1r/s turns into 429s,
+# RabbitMQ and Adminer poll, and Cloudflare Access and Magento's login lockout gate it.
+map $server_port $limit_exempt {
+    default $limit_internal;
+    8081    1;
+}
+
 # Map limit all requests but exclude paths and internal traffic
 # (an empty key is not rate limited).
-# Admin is exempt: one admin page fires many XHRs (mui/index/render, grids),
-# which 1r/s turns into 429s, and the admin is already gated by the
-# ipset/allow.conf allowlist (conf_m2/admin.conf) or Cloudflare Access, and Magento's login lockout.
-# /rabbitmq/ and /mariadb/ are exempt for the same reason (UI polling), they exist
-# on the private admin vhost only (sites-available/private_admin.conf).
-map $limit_internal$request_uri $limit_all_request {
+map $limit_exempt$request_uri $limit_all_request {
     default $binary_remote_addr;
   "~^1" "";
   "~^0/(media|static)/" "";
-  ## "~^0/(index\.php/)?(ADMIN_PATH|adminhtml)(/|\?|$)" "", rendered by compose at start
-  include runtime/admin_limit.conf;
-  "~^0/(rabbitmq|mariadb)/" "";
 }
