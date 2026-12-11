@@ -22,8 +22,8 @@ Each service runs as a non-root user with specific UID:
 
 ### 3. **Network Segmentation**
 Two isolated Docker networks:
-- **frontend**: Public-facing services (nginx, varnish, cache, session, opensearch, rabbitmq, imgproxy, cron, cloudflared; adminer with the `adminer` profile)
-- **backend**: Database services (mariadb, php, cron, magento; adminer with the `adminer` profile)
+- **frontend**: Public-facing services (nginx, varnish, cache, session, rabbitmq, imgproxy, cron, cloudflared; adminer with the `adminer` profile)
+- **backend**: Database and search services (mariadb, opensearch, php, cron, magento; adminer with the `adminer` profile)
 - **cloudflared** (starts with the stack): joins frontend and connects outbound to Cloudflare. Nothing is published on the host; its hostname to `nginx:8081` (Magento admin, `/rabbitmq/`, `/mariadb/`) and the Cloudflare Access applications in front of it are set in the Zero Trust dashboard
 
 ### 4. **Password Security**
@@ -57,7 +57,7 @@ ACL: u:UID:rwX,g:UID:rwX,o::-
 ### 7. **Service Security Configuration**
 - **PHP**: `expose_php=Off`, `display_errors=Off`, opcache enabled
 - **Redis**: Password protected, maxmemory policies, lazyfree enabled
-- **OpenSearch**: demo security config disabled, transport TLS with own CA and node/admin certificates generated at image build (CA key not shipped), HTTP plain on internal network, only `admin` internal user with password hashed at build from a BuildKit secret
+- **OpenSearch**: security plugin disabled (no TLS, users or passwords, nothing secret in the image), demo config off. Holds the catalog index only and is on the `backend` network: php, magento, cron and adminer reach it, never nginx, varnish, imgproxy or cloudflared
 - **RabbitMQ**: Custom vhost, user authentication required
 - **Varnish**: ACL for PURGE requests (internal networks only), X-Powered-By/Server headers removed
 
@@ -67,7 +67,7 @@ Containers monitored with health checks:
 - **Redis Session**: Ping with authentication
 - **Varnish**: Admin ping
 - **ImgProxy**: Built-in health endpoint
-- **OpenSearch**: Cluster health check with authentication
+- **OpenSearch**: Cluster health yellow or green
 
 ### 9. **Logging**
 - Syslog driver for centralized logging
@@ -211,7 +211,7 @@ volumes:
 ### Security Tokens
 - Auto-generated during setup via `scripts/random_generator.sh`
 - Stored in `.env.secrets` file, loaded with `COMPOSE_ENV_FILES=.env,.env.secrets`
-- Includes: Redis, RabbitMQ, MariaDB, OpenSearch passwords
+- Includes: Redis, RabbitMQ, MariaDB passwords
 - Admin path randomized; RabbitMQ and Adminer only on the private admin hostname behind Cloudflare Access
 
 ---

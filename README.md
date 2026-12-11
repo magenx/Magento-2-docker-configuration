@@ -136,7 +136,11 @@ What happens on build:
 - **cloudflared** is the Cloudflare Tunnel client on its hardened image, see [Private admin access](#lock-private-admin-access-cloudflare).
 - **adminer** (profile `adminer`) is the `adminer` target of the php image: php-fpm with the MySQL-only Adminer file.
 - **varnish** gets `vmod_dynamic` compiled.
-- **opensearch** gets `analysis-icu` and `analysis-phonetic` plugins.
+- **opensearch** gets `analysis-icu` and `analysis-phonetic` plugins and runs without the security plugin: no TLS certificates, users or passwords. It holds the Magento catalog index only (rebuilt by `indexer:reindex`) and is on the `backend` network, reachable by php, magento, cron and adminer only, which hold the MariaDB password anyway. On a server installed with an OpenSearch login, turn it off in Magento after the update:
+  ```
+  doco run --rm magento config:set catalog/search/opensearch_enable_auth 0
+  doco run --rm magento cache:flush
+  ```
 - **valkey** builds 2 targets: `cache` (volatile, `allkeys-lru`) and `session` (RDB + AOF persistence, `noeviction`: a full session store fails new writes instead of logging shoppers out, so size `VALKEY_SESSION_SIZE` with headroom).
 
 Watch startup, wait for all health checks to show `healthy`:
@@ -149,7 +153,6 @@ doco logs -f
 
 ### Step 5. Create service users
 ```
-bash opensearch/create_user.sh   # role + user BRAND, access to BRAND* indices
 bash rabbitmq/create_user.sh     # delete guest, add vhost BRAND, set permissions
 ```
 
@@ -219,7 +222,7 @@ Admins:
 - If admin pages fail on blocked XHR requests, check Security > Events for challenges on the private hostname and add a WAF skip rule for it.
 
 > [!WARNING]
-> Anyone who can edit the tunnel in the Zero Trust dashboard can publish any service on the `frontend` network, OpenSearch and Valkey included. Give dashboard roles to as few people as possible, and never add a public hostname without an Access application in front of it.
+> Anyone who can edit the tunnel in the Zero Trust dashboard can publish any service on the `frontend` network, Valkey and RabbitMQ included (OpenSearch and MariaDB are on `backend`, out of its reach). Give dashboard roles to as few people as possible, and never add a public hostname without an Access application in front of it.
 
 ### Magento admin URL
 Point the Magento admin to the private hostname (the trailing slash is required). After this the admin answers there only:
@@ -255,7 +258,7 @@ doco exec -it cache valkey-cli -h cache -p 6380 -a "$VALKEY_PASSWORD" info
 doco exec -it session valkey-cli -h session -p 6379 -a "$VALKEY_PASSWORD" ping
 doco exec -it nginx nginx -t
 ```
-- Credentials: all passwords are in `/opt/BRAND/docker/.env.secrets` (`MARIADB_ROOT_PASSWORD`, `MARIADB_PASSWORD`, `VALKEY_PASSWORD`, `RABBITMQ_PASSWORD`, `OPENSEARCH_PASSWORD`, `OPENSEARCH_ADMIN_PASSWORD`).
+- Credentials: all passwords are in `/opt/BRAND/docker/.env.secrets` (`MARIADB_ROOT_PASSWORD`, `MARIADB_PASSWORD`, `VALKEY_PASSWORD`, `RABBITMQ_PASSWORD`). OpenSearch has no login.
 - Database shell:
 ```
 . .env.secrets && doco exec -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb mariadb -uroot
@@ -298,7 +301,7 @@ Repository setup:
 - Variable `BUILD_RUNNER`: `ubuntu-latest` (amd64, default) or `ubuntu-24.04-arm` (arm64), same arch as the server.
 - Variable `BUILD_EPOCH` (optional, default `0`): bump it to rebuild all images on the next release. The fingerprint does not see unpinned downloads during the build (apt packages, n98-magerun2).
 - Secrets `DHI_USER`, `DHI_PAT`: `dhi.io` login.
-- Secret `BUILD_SECRETS`: the line from the server `.env.secrets` that is built into the opensearch image: `OPENSEARCH_ADMIN_PASSWORD`. `ADMIN_PATH` and `PROFILER` are read at start, not built in. All other passwords in CI are throwaway values.
+- No secret is built into the images: the release workflow generates throwaway passwords for its test run. A `BUILD_SECRETS` secret from an earlier release is no longer read and can be deleted.
 - Settings > Actions > General: allow GitHub Actions to create pull requests (release-please).
 - Settings > General > Releases: enable release immutability, so a published release and its lock file cannot change.
 
@@ -311,10 +314,10 @@ The images are built once from `.env` and run in every environment (production, 
 | `.env.staging` | yes | staging servers, after `.env`: only the values that differ, e.g. `DOMAIN` |
 | `.env.secrets` | no | every server, its own passwords |
 
-`STACK_ENV` (default `production`) names the server's environment. `docker.sh BRAND --env staging` writes `STACK_ENV=staging` and `COMPOSE_ENV_FILES=.env,.env.staging,.env.secrets` to `~/.bashrc`: compose reads the files in that order and a later file wins. The scripts that source `.env` (`install_magento.sh`, `web_directory.sh`, `opensearch/create_user.sh`, `opensearch/os`, `rabbitmq/create_user.sh`, `opcache.sh`) load `.env.ENV` after it too.
+`STACK_ENV` (default `production`) names the server's environment. `docker.sh BRAND --env staging` writes `STACK_ENV=staging` and `COMPOSE_ENV_FILES=.env,.env.staging,.env.secrets` to `~/.bashrc`: compose reads the files in that order and a later file wins. The scripts that source `.env` (`install_magento.sh`, `web_directory.sh`, `opensearch/os`, `rabbitmq/create_user.sh`, `opcache.sh`) load `.env.ENV` after it too.
 
 - `DOMAIN`, `MAGENTO_ROOT_PATH`, `CURRENT_SYMLINK`, `ADMIN_PATH` and `PROFILER` are not built into the nginx, php, magento and cron images. For nginx, compose renders `server_name`, the shop domain, the CORS origin and the store code maps from `DOMAIN`, the document root from `MAGENTO_ROOT_PATH`/`CURRENT_SYMLINK`, and the profiler map keys from `PROFILER` at `up` (`configs` in `docker-compose.yml`, Docker Compose 2.23.1 or later). Compose cannot copy configs into a read-only container, so the one-shot service `nginx-runtime` (the nginx image, `nginx -v`) receives them in the `nginx-runtime` volume and exits (`Exited (0)` in `doco ps -a` is expected); nginx mounts that volume read-only at `/etc/nginx/runtime/` and has no shell. A changed value recreates both on the next `up`, no rebuild. php-fpm reads `MAGENTO_ROOT_PATH` and `CURRENT_SYMLINK` from its environment in `php-fpm.conf` and `www.conf` (`${VAR}`), cron through `/bin/sh` in `/etc/crontab`, varnish `DOMAIN` and `PROFILER`, Magento (`app/etc/env.php`) `ADMIN_PATH`, which nginx does not use.
-- A value built into an image (an `ARG` of a Dockerfile: `TIMEZONE`, `PHP_FPM`, `BRAND` of the opensearch certificates, ...) is the same in every environment. `scripts/check_env_overrides.sh` fails the release when `.env.staging` sets one.
+- A value built into an image (an `ARG` of a Dockerfile: `TIMEZONE`, `PHP_FPM`, ...) is the same in every environment. `scripts/check_env_overrides.sh` fails the release when `.env.staging` sets one.
 - Outside this repository: point the staging host name at the staging server or load balancer, and set Magento's base URLs on the staging database to it.
 - New environment: commit `.env.ENV`, then `docker.sh BRAND --env ENV` on its servers.
 

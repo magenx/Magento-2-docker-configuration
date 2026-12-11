@@ -86,7 +86,7 @@ return [
                 'active' => '1',
                 'profiler' => [
                   'class' => '\Magento\Framework\DB\Profiler',
-                  'enabled' => (bool)($_SERVER['PROFILER') ?? false),
+                  'enabled' => (bool)($_SERVER['MAGE_DB_PROFILER'] ?? false),
                    ],
                 'driver_options' => [
                     1014 => false
@@ -193,11 +193,9 @@ return [
                 'search' => [
                     'engine' => 'opensearch',
                     'opensearch_server_hostname' => 'opensearch',
-                    'opensearch_enable_auth' => '1',
+                    'opensearch_enable_auth' => '0',
                     'opensearch_server_port' => '9200',
-                    'opensearch_index_prefix' => getenv('BRAND'),
-                    'opensearch_username' => getenv('BRAND'),
-                    'opensearch_password' => getenv('OPENSEARCH_PASSWORD')
+                    'opensearch_index_prefix' => getenv('BRAND')
                 ]
             ]
         ]

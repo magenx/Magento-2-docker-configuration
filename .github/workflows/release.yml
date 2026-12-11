@@ -19,9 +19,7 @@ name: release
 #   - variable BUILD_RUNNER: runner with the server arch, default ubuntu-latest (amd64), ubuntu-24.04-arm for arm64
 #   - variable BUILD_EPOCH (optional): bump it to rebuild all images, picks up unpinned apt and download updates
 #   - secrets DHI_USER, DHI_PAT: dhi.io login
-#   - secret BUILD_SECRETS: lines from the server .env.secrets that are baked into images:
-#     OPENSEARCH_ADMIN_PASSWORD (ADMIN_PATH and PROFILER are read at start, lines for them are ignored)
-#   all other passwords are throwaway values generated for the test run
+#   no secret values are built into images: the passwords are throwaway values generated for the test run
 #
 # Changed images are scanned with trivy (scripts/scan_images.sh) before the stack test and the push:
 # a CRITICAL or HIGH CVE with a fixed version fails the build, exceptions go in .trivyignore.
@@ -88,28 +86,11 @@ jobs:
         run: echo "IMAGE_REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
 
       - name: Prepare .env.secrets
-        env:
-          BUILD_SECRETS: ${{ secrets.BUILD_SECRETS }}
         run: |
           test -f .env || { echo "::error::.env with the shop settings must be committed"; exit 1; }
           cp .env.secrets.template .env.secrets
+          # throwaway passwords for the test run, nothing secret is built into the images
           bash scripts/random_generator.sh
-          # replace the generated values that end up in images with the real ones
-          trap 'rm -f "$RUNNER_TEMP/build.secrets"' EXIT
-          printf '%s\n' "$BUILD_SECRETS" | tr -d '\r' | grep -E '^[A-Z_]+=' > "$RUNNER_TEMP/build.secrets"
-          while IFS= read -r line; do
-            sed -i "/^${line%%=*}=/d" .env.secrets
-          done < "$RUNNER_TEMP/build.secrets"
-          cat "$RUNNER_TEMP/build.secrets" >> .env.secrets
-          # every value baked into images must come from BUILD_SECRETS and be set;
-          # report key names only, never values, and mask the values in the log
-          for key in OPENSEARCH_ADMIN_PASSWORD; do
-            grep -q "^${key}=" "$RUNNER_TEMP/build.secrets" \
-              || { echo "::error::BUILD_SECRETS must contain ${key}"; exit 1; }
-            value=$(set -a; . ./.env.secrets; printf '%s' "${!key:-}")
-            [ -n "${value}" ] || { echo "::error::${key} in BUILD_SECRETS has an empty value"; exit 1; }
-            echo "::add-mask::${value}"
-          done
 
       - name: Login to dhi.io
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -213,11 +194,8 @@ jobs:
           done <<< "${LABELS}"
           for target in "${targets[@]}"; do
             cache="${IMAGE_REGISTRY}/${BRAND}-${target}:buildcache"
-            # the opensearch build stage holds the root CA key, cache only the final image layers
-            mode=max
-            [ "${target}" = opensearch ] && mode=min
             args+=(--set "${target}.cache-from=type=registry,ref=${cache}")
-            args+=(--set "${target}.cache-to=type=registry,ref=${cache},mode=${mode}")
+            args+=(--set "${target}.cache-to=type=registry,ref=${cache},mode=max")
           done
           docker buildx bake -f docker-compose.yml -f "$RUNNER_TEMP/docker-compose.images.yml" \
             --load "${args[@]}" "${targets[@]}"
