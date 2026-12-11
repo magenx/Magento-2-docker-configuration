@@ -20,7 +20,7 @@ name: release
 #   - variable BUILD_EPOCH (optional): bump it to rebuild all images, picks up unpinned apt and download updates
 #   - secrets DHI_USER, DHI_PAT: dhi.io login
 #   - secret BUILD_SECRETS: lines from the server .env.secrets that are baked into images:
-#     OPENSEARCH_ADMIN_PASSWORD, ADMIN_PATH, PROFILER
+#     OPENSEARCH_ADMIN_PASSWORD (ADMIN_PATH and PROFILER are read at start, lines for them are ignored)
 #   all other passwords are throwaway values generated for the test run
 #
 # Changed images are scanned with trivy (scripts/scan_images.sh) before the stack test and the push:
@@ -103,7 +103,7 @@ jobs:
           cat "$RUNNER_TEMP/build.secrets" >> .env.secrets
           # every value baked into images must come from BUILD_SECRETS and be set;
           # report key names only, never values, and mask the values in the log
-          for key in OPENSEARCH_ADMIN_PASSWORD ADMIN_PATH PROFILER; do
+          for key in OPENSEARCH_ADMIN_PASSWORD; do
             grep -q "^${key}=" "$RUNNER_TEMP/build.secrets" \
               || { echo "::error::BUILD_SECRETS must contain ${key}"; exit 1; }
             value=$(set -a; . ./.env.secrets; printf '%s' "${!key:-}")

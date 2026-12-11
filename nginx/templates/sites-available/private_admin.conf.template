@@ -51,10 +51,10 @@ server {
   location = /rabbitmq { return 301 /rabbitmq/; }
   location = /mariadb { return 301 /mariadb/; }
 
-  ## Admin only, the shop stays on DOMAIN
-  location ~ ^/(index\.php/)?(${ADMIN_PATH}|adminhtml)(/|$) {
-    try_files $uri /index.php$is_args$args;
-  }
+  ## Admin only, the shop stays on DOMAIN:
+  ## location ~ ^/(index\.php/)?(ADMIN_PATH|adminhtml)(/|$) { try_files $uri /index.php$is_args$args; }
+  ## rendered by compose at start (configs in docker-compose.yml)
+  include runtime/private_admin_location.conf;
 
   ## Entry points, reached only by the admin location, static.conf and media.conf above
   location ~ ^/(index|get|static)\.php$ {

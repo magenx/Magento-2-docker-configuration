@@ -296,7 +296,8 @@ services:
           action: rebuild
     environment:
       DOMAIN:
-      PROFILER:
+      # never empty: default.vcl bypasses the cache for requests whose profiler header equals it
+      PROFILER: ${PROFILER:?}
     depends_on:
       - nginx
       - php
@@ -350,12 +351,8 @@ services:
         PIE_MODULES:
         BUSYBOX_IMAGE:
         COMPOSER_IMAGE:
-        BRAND:
-        ADMIN_PATH:
-        MAGENTO_ROOT_PATH:
         DHI_STACK_UID:
         TIMEZONE:
-        CURRENT_SYMLINK:
     develop:
       watch:
         - path: ./php
@@ -459,6 +456,18 @@ services:
         target: /etc/nginx/runtime/mage_run_code.conf
       - source: nginx_mage_run_type
         target: /etc/nginx/runtime/mage_run_type.conf
+      - source: nginx_root_path
+        target: /etc/nginx/runtime/root_path.conf
+      - source: nginx_admin_location
+        target: /etc/nginx/runtime/admin_location.conf
+      - source: nginx_private_admin_location
+        target: /etc/nginx/runtime/private_admin_location.conf
+      - source: nginx_admin_limit
+        target: /etc/nginx/runtime/admin_limit.conf
+      - source: nginx_profiler_html
+        target: /etc/nginx/runtime/profiler_html.conf
+      - source: nginx_profiler_db
+        target: /etc/nginx/runtime/profiler_db.conf
     <<: [*logger, *hardening]
     read_only: false
 
@@ -477,7 +486,6 @@ services:
         <<: *php_magento_args
         NGINX_IMAGE:
         NGINX_DEV_IMAGE:
-        PROFILER:
         RESOLVER:
     develop:
       watch:
@@ -490,9 +498,13 @@ services:
         condition: service_started
       nginx-runtime:
         condition: service_completed_successfully
-    # a changed DOMAIN recreates nginx-runtime (new configs) and, through this label, nginx, which reads them at start
+    # a changed value recreates nginx-runtime (new configs) and, through these labels, nginx, which reads them at start.
+    # ADMIN_PATH and PROFILER are secrets: docker inspect shows them here, as it does in the php and varnish env.
     labels:
       com.magenx.nginx.domain: "${DOMAIN:?}"
+      com.magenx.nginx.root_path: "${MAGENTO_ROOT_PATH:?}/${CURRENT_SYMLINK:?}"
+      com.magenx.nginx.admin_path: "${ADMIN_PATH:?}"
+      com.magenx.nginx.profiler: "${PROFILER:?}"
     expose:
       - "${NGINX_PORT}"
     networks:
@@ -504,7 +516,7 @@ services:
       - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro
       - nginx-logs:/var/log/nginx
       - nginx-cache:/var/cache/nginx
-      # DOMAIN is not built into the image: runtime/*.conf, rendered by nginx-runtime
+      # DOMAIN, MAGENTO_ROOT_PATH, ADMIN_PATH and PROFILER are not built into the image: runtime/*.conf, rendered by nginx-runtime
       - nginx-runtime:/etc/nginx/runtime:ro
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     restart: unless-stopped
@@ -550,10 +562,10 @@ services:
       - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     entrypoint: ["/usr/local/bin/supercronic"]
-    command: ["${MAGENTO_ROOT_PATH}/crontab"]
+    command: ["/etc/crontab"]
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "/usr/local/bin/supercronic", "-test", "${MAGENTO_ROOT_PATH}/crontab"]
+      test: ["CMD", "/usr/local/bin/supercronic", "-test", "/etc/crontab"]
       <<: *healthcheck_default
     tmpfs:
       - /tmp:uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1770
@@ -709,8 +721,9 @@ secrets:
     environment: OPENSEARCH_ADMIN_PASSWORD
 
 # -----------------------------------------------------------------------------------------------------------------------
-#   nginx settings that differ per environment, rendered from DOMAIN by compose into the nginx-runtime volume.
-#   Images are built once for every environment, so DOMAIN cannot be built into them. $$ is a literal $ for nginx.
+#   nginx settings that differ per project or environment, or are secrets, rendered from DOMAIN, MAGENTO_ROOT_PATH,
+#   CURRENT_SYMLINK, ADMIN_PATH and PROFILER by compose into the nginx-runtime volume.
+#   Images are built once for every environment, so these values cannot be built into them. $$ is a literal $ for nginx.
 # -----------------------------------------------------------------------------------------------------------------------
 
 configs:
@@ -731,3 +744,28 @@ configs:
   nginx_mage_run_type:
     content: |
       .${DOMAIN:?} store;
+  nginx_root_path:
+    content: |
+      default "${MAGENTO_ROOT_PATH:?}/${CURRENT_SYMLINK:?}";
+  ## ADMIN_PATH: a location regex cannot hold a variable, so the whole location is rendered here
+  nginx_admin_location:
+    content: |
+      location ~ ^/(index.php/)?${ADMIN_PATH:?} {
+        include conf_m2/admin.conf;
+      }
+  nginx_private_admin_location:
+    content: |
+      location ~ ^/(index\.php/)?(${ADMIN_PATH:?}|adminhtml)(/|$$) {
+        try_files $$uri /index.php$$is_args$$args;
+      }
+  nginx_admin_limit:
+    content: |
+      "~^0/(index\.php/)?(${ADMIN_PATH:?}|adminhtml)(/|\?|$$)" "";
+  ## PROFILER: map keys, used when the profiler maps in nginx/templates/maps/magento.conf are enabled.
+  ## Never empty (:?), an empty key would match every request without the header.
+  nginx_profiler_html:
+    content: |
+      "${PROFILER:?}" "html";
+  nginx_profiler_db:
+    content: |
+      "${PROFILER:?}" "true";

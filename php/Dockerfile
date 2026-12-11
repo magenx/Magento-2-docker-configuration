@@ -26,9 +26,6 @@ FROM ${COMPOSER_IMAGE} AS composer
 FROM ${PHP_DEV_IMAGE} AS build
 
 ARG PHP_EXTENSION
-ARG MAGENTO_ROOT_PATH
-ARG BRAND
-ARG CURRENT_SYMLINK
 ARG TIMEZONE
 
 # Build dependencies for Magento extensions
@@ -143,10 +140,10 @@ RUN <<EOF
   done
 EOF
 
-# Shared across all targets: app root + timezone
+# Shared across all targets: timezone
+# MAGENTO_ROOT_PATH is not built in: compose mounts it and passes it in the environment
 RUN <<EOF
   set -e
-  mkdir -p ${MAGENTO_ROOT_PATH}
   cp /usr/share/zoneinfo/${TIMEZONE} /tmp/localtime
   echo ${TIMEZONE} > /etc/timezone
 EOF
@@ -179,28 +176,22 @@ EOF
 # php
 FROM build AS build-php
 
-ARG MAGENTO_ROOT_PATH
 ARG DHI_STACK_UID
-ARG CURRENT_SYMLINK
-ARG BRAND
 
 COPY config/fpm/ /tmp/fpm/
 
+# ${MAGENTO_ROOT_PATH} and ${CURRENT_SYMLINK} stay in the configs: php-fpm reads them from its environment at start
 RUN <<EOF
   set -e
   mkdir -p ${PHP_PREFIX}/etc/php-fpm.d
-  envsubst < /tmp/fpm/www.conf     > ${PHP_PREFIX}/etc/php-fpm.d/www.conf
-  envsubst < /tmp/fpm/php-fpm.conf > ${PHP_PREFIX}/etc/php-fpm.conf
+  envsubst '${DHI_STACK_UID} ${TIMEZONE} ${PHP_PREFIX}' < /tmp/fpm/www.conf     > ${PHP_PREFIX}/etc/php-fpm.d/www.conf
+  envsubst '${DHI_STACK_UID} ${TIMEZONE} ${PHP_PREFIX}' < /tmp/fpm/php-fpm.conf > ${PHP_PREFIX}/etc/php-fpm.conf
   install -m 644 /tmp/fpm/zz_override.ini ${PHP_INI_DIR}/conf.d/zz_override.ini
   touch ${PHP_PREFIX}/etc/php-fpm.d/{zz-docker.conf,docker.conf}
 EOF
 
 # magento
 FROM build AS build-magento
-
-ARG MAGENTO_ROOT_PATH
-ARG CURRENT_SYMLINK
-ARG BRAND
 
 COPY config/cli/ /tmp/cli/
 
@@ -221,9 +212,6 @@ EOF
 # cron
 FROM build AS build-cron
 
-ARG MAGENTO_ROOT_PATH
-ARG CURRENT_SYMLINK
-ARG BRAND
 ARG TARGETARCH
 ARG SUPERCRONIC_SHA1SUM_AMD64
 ARG SUPERCRONIC_SHA1SUM_ARM64
@@ -243,8 +231,6 @@ RUN <<EOF
   curl -fsSL "${SUPERCRONIC_URL}/supercronic-linux-${TARGETARCH}" -o /tmp/supercronic
   echo "${SUPERCRONIC_SHA1SUM}  /tmp/supercronic" | sha1sum -c -
   chmod +x /tmp/supercronic
-
-  echo "* * * * * php ${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}/bin/magento cron:run 2>&1" > ${MAGENTO_ROOT_PATH}/crontab
 EOF
 
 # =====================================================================
@@ -252,10 +238,6 @@ EOF
 # =====================================================================
 FROM ${PHP_FPM_IMAGE} AS php
 
-ARG MAGENTO_ROOT_PATH
-ARG BRAND
-
-COPY --from=build-php ${MAGENTO_ROOT_PATH}                  ${MAGENTO_ROOT_PATH}
 COPY --from=build-php ${PHP_PREFIX}/lib/php/extensions/     ${PHP_PREFIX}/lib/php/extensions/
 COPY --from=build-php ${PHP_PREFIX}/etc/php-fpm.d/          ${PHP_PREFIX}/etc/php-fpm.d/
 COPY --from=build-php ${PHP_PREFIX}/etc/php-fpm.conf        ${PHP_PREFIX}/etc/php-fpm.conf
@@ -294,10 +276,8 @@ COPY --from=busybox /bin/sh      /bin/sh
 # =====================================================================
 FROM magento-base AS cron
 
-ARG MAGENTO_ROOT_PATH
-
 COPY --from=build-cron ${PHP_INI_DIR}/conf.d/                       ${PHP_INI_DIR}/conf.d/
-COPY --from=build-cron ${MAGENTO_ROOT_PATH}                         ${MAGENTO_ROOT_PATH}
+COPY --chmod=644 config/cron/crontab                                /etc/crontab
 COPY --from=build-cron /tmp/supercronic                             /usr/local/bin/supercronic
 
 # =====================================================================
@@ -305,13 +285,9 @@ COPY --from=build-cron /tmp/supercronic                             /usr/local/b
 # =====================================================================
 FROM magento-base AS magento
 
-ARG MAGENTO_ROOT_PATH
-ARG BRAND
-
 COPY --chmod=755 --from=build-magento /tmp/cli/entrypoint.sh      /entrypoint.sh
 
 COPY --from=build-magento ${PHP_INI_DIR}/conf.d/          ${PHP_INI_DIR}/conf.d/
-COPY --from=build-magento ${MAGENTO_ROOT_PATH}            ${MAGENTO_ROOT_PATH}
 COPY --from=build-magento /usr/local/bin/n98-magerun2     /usr/local/bin/n98-magerun2
 
 COPY --from=composer  /usr/local/bin/composer.phar    /usr/local/bin/composer

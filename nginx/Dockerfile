@@ -4,15 +4,9 @@ ARG NGINX_IMAGE
 ARG NGINX_DEV_IMAGE
 FROM ${NGINX_DEV_IMAGE} AS build
 
-ARG BRAND
-ARG PHP_USER
 ARG PHP_FPM
 ARG TIMEZONE
-ARG PROFILER
 ARG RESOLVER
-ARG MAGENTO_ROOT_PATH
-ARG ADMIN_PATH
-ARG CURRENT_SYMLINK
 
 # Install build essential
 RUN <<EOF
@@ -57,17 +51,16 @@ EOF
 COPY ./templates /tmp/templates
 RUN <<EOF
   set -e
-  mkdir -p ${MAGENTO_ROOT_PATH}
   ln -snf /usr/share/zoneinfo/${TIMEZONE} /etc/localtime && echo ${TIMEZONE} > /etc/timezone
 
-  export MAGENTO_ROOT_PATH="${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
   find /tmp/templates -name "*.template" -type f | while read template; do
     relative_path="${template#/tmp/templates/}";
     target_file="/etc/nginx/${relative_path%.template}";
     target_dir=$(dirname "$target_file");
     mkdir -p "$target_dir";
-    # DOMAIN is not rendered here: it differs per environment, compose renders it at up (runtime/*.conf, nginx-runtime volume)
-    envsubst '${BRAND} ${PHP_FPM} ${TIMEZONE} ${PROFILER} ${RESOLVER} ${MAGENTO_ROOT_PATH} ${ADMIN_PATH}' \
+    # DOMAIN, ADMIN_PATH, PROFILER and MAGENTO_ROOT_PATH are not rendered here: they differ per project or
+    # environment, or are secrets; compose renders them at up (runtime/*.conf, nginx-runtime volume)
+    envsubst '${PHP_FPM} ${TIMEZONE} ${RESOLVER}' \
     < "$template" > "$target_file";
     echo "Processed: $template -> $target_file";
   done
