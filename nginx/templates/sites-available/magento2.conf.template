@@ -41,11 +41,6 @@ server {
    
     include conf_m2/php_backend.conf;
     try_files $uri =404;
-
-    ## Enable POST logging
-#    if ($request_method = POST) {set $ispostlog A;}
-#    if ($request_uri ~* "/${ADMIN_PATH}/") {set $ispostlog "${ispostlog}B";}
-#    if ($ispostlog = AB) { access_log /var/log/nginx/postlog.log postlog;}
   }
 	
   ## Block other undefined php files, possible injections and random malware hooks.
