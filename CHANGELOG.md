@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.2.3...v1.3.0) (2026-12-11)
+
+
+### Features
+
+* DOMAIN at start (nginx-runtime), .env.ENV overrides, stack hygiene ([#321](https://github.com/magenx/Magento-2-docker-configuration/issues/321)) ([345b5c3](https://github.com/magenx/Magento-2-docker-configuration/commit/345b5c3a0e3fadc44195731eca67c631b763ed23))
+
 ## [1.2.3](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.2.2...v1.2.3) (2026-12-10)
 
 
