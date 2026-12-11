@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.1](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.3.0...v1.3.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **nginx:** nginx 1.31.11 ([#323](https://github.com/magenx/Magento-2-docker-configuration/issues/323)) ([ca7bf49](https://github.com/magenx/Magento-2-docker-configuration/commit/ca7bf495c94f59c96af6531acc45c0160b0d74cd))
+
 ## [1.3.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.2.3...v1.3.0) (2026-12-11)
 
 
