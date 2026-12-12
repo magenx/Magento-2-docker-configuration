@@ -35,7 +35,7 @@ RUN <<EOF
   
   git clone --no-checkout https://github.com/myguard-labs/nginx-zstd-module.git
   cd nginx-zstd-module
-  git checkout e76020af03f8de500695719344e00309b2e04fc7
+  git checkout 58bda8798c2735cadb5aa36695bab9a5e5e2fbd5
   
   cd /build/nginx-${NGINX_VERSION}
   ./configure --with-compat --add-dynamic-module=/build/nginx-zstd-module
