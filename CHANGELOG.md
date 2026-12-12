@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.4.0...v1.5.0) (2026-12-12)
+
+
+### Features
+
+* Varnish 9.1 and Valkey 9.2, every image repinned ([#328](https://github.com/magenx/Magento-2-docker-configuration/issues/328)) ([61195c4](https://github.com/magenx/Magento-2-docker-configuration/commit/61195c4c42699e23bec87961af6266ab415453fc))
+
 ## [1.4.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.3.1...v1.4.0) (2026-12-12)
 
 
