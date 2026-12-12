@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.3.1...v1.4.0) (2026-12-12)
+
+
+### Features
+
+* PROFILER and MAGENTO_ROOT_PATH at start, ADMIN_PATH only in php env, OpenSearch without security plugin ([#325](https://github.com/magenx/Magento-2-docker-configuration/issues/325)) ([bf98c86](https://github.com/magenx/Magento-2-docker-configuration/commit/bf98c866649830d9577e3af80d3419f59d2a506a))
+
+
+### Bug Fixes
+
+* **nginx:** zstd module 0.90.9 ([#326](https://github.com/magenx/Magento-2-docker-configuration/issues/326)) ([44149e9](https://github.com/magenx/Magento-2-docker-configuration/commit/44149e95125581031fd3ba78538ab7e151f7e7cb))
+
 ## [1.3.1](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.3.0...v1.3.1) (2026-12-11)
 
 
