@@ -3,7 +3,7 @@
 ## container to container only (never published).
 ## Reached through cloudflared (Cloudflare Tunnel, starts with the stack), which terminates https before nginx:
 ## one hostname behind Cloudflare Access. Who may connect is set by the Access policies (the whole hostname
-## for the admin, one path application per tool), not by ipset/allow.conf.
+## for the admin, one path application per tool).
 ## Magento must use that hostname as custom admin URL, see README. Varnish is not in this path.
 server {
   listen nginx:8081;
@@ -51,12 +51,14 @@ server {
   location = /rabbitmq { return 301 /rabbitmq/; }
   location = /mariadb { return 301 /mariadb/; }
 
-  ## Admin only, the shop stays on DOMAIN
-  location ~ ^/(index\.php/)?(${ADMIN_PATH}|adminhtml)(/|$) {
+  ## Magento admin: nginx does not know ADMIN_PATH. Magento serves the admin on its frontName (app/etc/env.php)
+  ## for this hostname only (admin/url/custom) and answers 404 or redirects to DOMAIN for the rest.
+  ## Cloudflare Access guards the whole hostname.
+  location / {
     try_files $uri /index.php$is_args$args;
   }
 
-  ## Entry points, reached only by the admin location, static.conf and media.conf above
+  ## Entry points, reached only by location / , static.conf and media.conf
   location ~ ^/(index|get|static)\.php$ {
     internal;
     include conf_m2/php_backend.conf;
@@ -65,7 +67,7 @@ server {
     try_files $uri =404;
   }
 
-  location / {
+  location = / {
     return 404;
   }
 }

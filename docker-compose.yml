@@ -122,11 +122,7 @@ services:
       args:
         OPENSEARCH_IMAGE:
         OPENSEARCH_DEV_IMAGE:
-        OPENSEARCH_CERT_DAYS:
-        BRAND:
         DHI_STACK_UID:
-      secrets:
-        - opensearch_admin_password
     develop:
       watch:
         - path: ./opensearch
@@ -144,8 +140,10 @@ services:
       - OPENSEARCH_JAVA_OPTS=${OPENSEARCH_XMS} ${OPENSEARCH_XMX} -XX:-UseBASE64Intrinsics
     expose:
       - "${OPENSEARCH_PORT}"
+    # backend only: php, magento, cron (and adminer). No security plugin, so whatever reaches it has full
+    # access; never on frontend (varnish, nginx, imgproxy, cloudflared)
     networks:
-      - frontend
+      - backend
     volumes:
       - opensearch:/usr/share/opensearch/data
       - opensearch-logs:/usr/share/opensearch/logs
@@ -153,9 +151,8 @@ services:
     restart: unless-stopped
     healthcheck:
       # no curl in the minimal dhi runtime image needed, bash only: plain HTTP over /dev/tcp,
-      # /_plugins/_security/health needs no login: 200 means http is up and the security plugin is
-      # initialized (503 before that), no password in the container config and no failed login in the log
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/$$0 && printf 'GET /_plugins/_security/health HTTP/1.0\\r\\n\\r\\n' >&3 && read -r -t 5 proto status _ <&3 && [[ $$status == 200 ]]", "${OPENSEARCH_PORT}"]
+      # 200 when the cluster is yellow or green, 408 while it is not
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/$$0 && printf 'GET /_cluster/health?wait_for_status=yellow&timeout=5s HTTP/1.0\\r\\n\\r\\n' >&3 && read -r -t 8 proto status _ <&3 && [[ $$status == 200 ]]", "${OPENSEARCH_PORT}"]
       <<: *healthcheck_default
     tmpfs:
       - /tmp:exec,uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1770
@@ -296,7 +293,8 @@ services:
           action: rebuild
     environment:
       DOMAIN:
-      PROFILER:
+      # never empty: default.vcl bypasses the cache for requests whose profiler header equals it
+      PROFILER: ${PROFILER:?}
     depends_on:
       - nginx
       - php
@@ -350,12 +348,8 @@ services:
         PIE_MODULES:
         BUSYBOX_IMAGE:
         COMPOSER_IMAGE:
-        BRAND:
-        ADMIN_PATH:
-        MAGENTO_ROOT_PATH:
         DHI_STACK_UID:
         TIMEZONE:
-        CURRENT_SYMLINK:
     develop:
       watch:
         - path: ./php
@@ -366,7 +360,6 @@ services:
       MARIADB_PASSWORD:
       RABBITMQ_PASSWORD:
       VALKEY_PASSWORD:
-      OPENSEARCH_PASSWORD:
       BRAND:
       DOMAIN:
       MAGENTO_ROOT_PATH:
@@ -459,6 +452,12 @@ services:
         target: /etc/nginx/runtime/mage_run_code.conf
       - source: nginx_mage_run_type
         target: /etc/nginx/runtime/mage_run_type.conf
+      - source: nginx_root_path
+        target: /etc/nginx/runtime/root_path.conf
+      - source: nginx_profiler_html
+        target: /etc/nginx/runtime/profiler_html.conf
+      - source: nginx_profiler_db
+        target: /etc/nginx/runtime/profiler_db.conf
     <<: [*logger, *hardening]
     read_only: false
 
@@ -477,7 +476,6 @@ services:
         <<: *php_magento_args
         NGINX_IMAGE:
         NGINX_DEV_IMAGE:
-        PROFILER:
         RESOLVER:
     develop:
       watch:
@@ -490,9 +488,12 @@ services:
         condition: service_started
       nginx-runtime:
         condition: service_completed_successfully
-    # a changed DOMAIN recreates nginx-runtime (new configs) and, through this label, nginx, which reads them at start
+    # a changed value recreates nginx-runtime (new configs) and, through these labels, nginx, which reads them at start.
+    # PROFILER is a secret: docker inspect shows it here, as it does in the varnish env.
     labels:
       com.magenx.nginx.domain: "${DOMAIN:?}"
+      com.magenx.nginx.root_path: "${MAGENTO_ROOT_PATH:?}/${CURRENT_SYMLINK:?}"
+      com.magenx.nginx.profiler: "${PROFILER:?}"
     expose:
       - "${NGINX_PORT}"
     networks:
@@ -504,7 +505,7 @@ services:
       - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro
       - nginx-logs:/var/log/nginx
       - nginx-cache:/var/cache/nginx
-      # DOMAIN is not built into the image: runtime/*.conf, rendered by nginx-runtime
+      # DOMAIN, MAGENTO_ROOT_PATH and PROFILER are not built into the image: runtime/*.conf, rendered by nginx-runtime
       - nginx-runtime:/etc/nginx/runtime:ro
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     restart: unless-stopped
@@ -550,10 +551,10 @@ services:
       - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     entrypoint: ["/usr/local/bin/supercronic"]
-    command: ["${MAGENTO_ROOT_PATH}/crontab"]
+    command: ["/etc/crontab"]
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "/usr/local/bin/supercronic", "-test", "${MAGENTO_ROOT_PATH}/crontab"]
+      test: ["CMD", "/usr/local/bin/supercronic", "-test", "/etc/crontab"]
       <<: *healthcheck_default
     tmpfs:
       - /tmp:uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1770
@@ -701,16 +702,9 @@ volumes:
   nginx-runtime:
 
 # -----------------------------------------------------------------------------------------------------------------------
-#   Build secrets
-# -----------------------------------------------------------------------------------------------------------------------
-
-secrets:
-  opensearch_admin_password:
-    environment: OPENSEARCH_ADMIN_PASSWORD
-
-# -----------------------------------------------------------------------------------------------------------------------
-#   nginx settings that differ per environment, rendered from DOMAIN by compose into the nginx-runtime volume.
-#   Images are built once for every environment, so DOMAIN cannot be built into them. $$ is a literal $ for nginx.
+#   nginx settings that differ per project or environment, or are secrets, rendered from DOMAIN, MAGENTO_ROOT_PATH,
+#   CURRENT_SYMLINK and PROFILER by compose into the nginx-runtime volume. nginx does not use ADMIN_PATH (php env only).
+#   Images are built once for every environment, so these values cannot be built into them. $$ is a literal $ for nginx.
 # -----------------------------------------------------------------------------------------------------------------------
 
 configs:
@@ -731,3 +725,14 @@ configs:
   nginx_mage_run_type:
     content: |
       .${DOMAIN:?} store;
+  nginx_root_path:
+    content: |
+      default "${MAGENTO_ROOT_PATH:?}/${CURRENT_SYMLINK:?}";
+  ## PROFILER: map keys, used when the profiler maps in nginx/templates/maps/magento.conf are enabled.
+  ## Never empty (:?), an empty key would match every request without the header.
+  nginx_profiler_html:
+    content: |
+      "${PROFILER:?}" "html";
+  nginx_profiler_db:
+    content: |
+      "${PROFILER:?}" "true";

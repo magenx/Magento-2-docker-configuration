@@ -82,7 +82,8 @@ sub vcl_recv {
     }
 
     # Bypass cache if profiler headers are present
-    if (req.http.X-Mage-Profiler == std.getenv("PROFILER") || req.http.X-Mage-Db-Profiler == std.getenv("PROFILER")) {
+    # an empty PROFILER would equal a missing header and bypass the cache for every request
+    if (std.getenv("PROFILER") != "" && (req.http.X-Mage-Profiler == std.getenv("PROFILER") || req.http.X-Mage-Db-Profiler == std.getenv("PROFILER"))) {
         return (pass);
     } else {
         unset req.http.X-Mage-Profiler;

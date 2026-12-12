@@ -22,8 +22,8 @@ Each service runs as a non-root user with specific UID:
 
 ### 3. **Network Segmentation**
 Two isolated Docker networks:
-- **frontend**: Public-facing services (nginx, varnish, cache, session, opensearch, rabbitmq, imgproxy, cron, cloudflared; adminer with the `adminer` profile)
-- **backend**: Database services (mariadb, php, cron, magento; adminer with the `adminer` profile)
+- **frontend**: Public-facing services (nginx, varnish, cache, session, rabbitmq, imgproxy, cron, cloudflared; adminer with the `adminer` profile)
+- **backend**: Database and search services (mariadb, opensearch, php, cron, magento; adminer with the `adminer` profile)
 - **cloudflared** (starts with the stack): joins frontend and connects outbound to Cloudflare. Nothing is published on the host; its hostname to `nginx:8081` (Magento admin, `/rabbitmq/`, `/mariadb/`) and the Cloudflare Access applications in front of it are set in the Zero Trust dashboard
 
 ### 4. **Password Security**
@@ -57,7 +57,7 @@ ACL: u:UID:rwX,g:UID:rwX,o::-
 ### 7. **Service Security Configuration**
 - **PHP**: `expose_php=Off`, `display_errors=Off`, opcache enabled
 - **Redis**: Password protected, maxmemory policies, lazyfree enabled
-- **OpenSearch**: demo security config disabled, transport TLS with own CA and node/admin certificates generated at image build (CA key not shipped), HTTP plain on internal network, only `admin` internal user with password hashed at build from a BuildKit secret
+- **OpenSearch**: security plugin disabled (no TLS, users or passwords, nothing secret in the image), demo config off. Holds the catalog index only and is on the `backend` network: php, magento, cron and adminer reach it, never nginx, varnish, imgproxy or cloudflared
 - **RabbitMQ**: Custom vhost, user authentication required
 - **Varnish**: ACL for PURGE requests (internal networks only), X-Powered-By/Server headers removed
 
@@ -67,7 +67,7 @@ Containers monitored with health checks:
 - **Redis Session**: Ping with authentication
 - **Varnish**: Admin ping
 - **ImgProxy**: Built-in health endpoint
-- **OpenSearch**: Cluster health check with authentication
+- **OpenSearch**: Cluster health yellow or green
 
 ### 9. **Logging**
 - Syslog driver for centralized logging
@@ -84,26 +84,12 @@ Containers monitored with health checks:
 
 ## Mounted Folders Structure
 
+Service data (MariaDB, OpenSearch, Valkey, RabbitMQ, nginx logs and cache) is in docker named volumes (`docker volume ls`), not under `/opt/magenx/`.
+
 ### Root Directory: `/opt/magenx/`
 
 ```
 /opt/magenx/
-├── data/                              # Persistent data for services
-│   ├── mariadb/                       # MariaDB database files (UID 103306)
-│   │   └── /var/lib/mysql            # Mounted to container
-│   ├── opensearch/                    # OpenSearch data (UID 109200)
-│   │   ├── /usr/share/opensearch/data
-│   │   └── logs/                      # OpenSearch logs
-│   ├── redis-cache/                   # Redis cache data (UID 106380)
-│   │   └── /data                      # Mounted to container
-│   ├── redis-session/                 # Redis session data (UID 106379)
-│   │   └── /data                      # Mounted to container
-│   ├── rabbitmq/                      # RabbitMQ data (UID 105672)
-│   │   └── /var/lib/rabbitmq         # Mounted to container
-│   └── nginx/                         # Nginx runtime data (UID 108080)
-│       ├── log/                       # Access and error logs
-│       └── cache/                     # Nginx cache directory
-│
 ├── magento/                           # Magento application root
 │   ├── public/                        # Public web root symlink
 │   │   └── current -> releases/202509182334  # Symlink to active release
@@ -147,8 +133,8 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var:ro   # Read-only runtime
   - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media:ro  # Read-only media
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro       # Read-only releases
-  - ${CONTAINER_DATA_PATH}/nginx/log:/var/log/nginx               # Logs
-  - ${CONTAINER_DATA_PATH}/nginx/cache:/var/cache/nginx           # Cache
+  - nginx-logs:/var/log/nginx                                     # Logs (named volume)
+  - nginx-cache:/var/cache/nginx                                  # Cache (named volume)
   - nginx-runtime:/etc/nginx/runtime:ro                           # DOMAIN settings, written by nginx-runtime
 ```
 
@@ -179,28 +165,28 @@ volumes:
 #### MariaDB Container
 ```yaml
 volumes:
-  - ${CONTAINER_DATA_PATH}/mariadb:/var/lib/mysql                 # Database files
+  - mariadb:/var/lib/mysql                                        # Database files (named volume)
   - ./mariadb/config:/etc/mysql/conf.d:ro               # Read-only config
 ```
 
 #### OpenSearch Container
 ```yaml
 volumes:
-  - ${CONTAINER_DATA_PATH}/opensearch:/usr/share/opensearch/data  # Data files
-  - ${CONTAINER_DATA_PATH}/opensearch/logs:/usr/share/opensearch/logs  # Logs
+  - opensearch:/usr/share/opensearch/data                         # Data files (named volume)
+  - opensearch-logs:/usr/share/opensearch/logs                    # Logs (named volume)
 ```
 
 #### Redis (Cache/Session) Containers
 ```yaml
 volumes:
-  - ${CONTAINER_DATA_PATH}/redis-cache:/data                      # Cache persistence
-  - ${CONTAINER_DATA_PATH}/redis-session:/data                    # Session persistence
+  - valkey-cache:/data                                            # Cache persistence (named volume)
+  - valkey-session:/data                                          # Session persistence (named volume)
 ```
 
 #### RabbitMQ Container
 ```yaml
 volumes:
-  - ${CONTAINER_DATA_PATH}/rabbitmq:/var/lib/rabbitmq             # Queue data
+  - rabbitmq:/var/lib/rabbitmq                                    # Queue data (named volume)
 ```
 
 #### Varnish Container
@@ -219,14 +205,13 @@ volumes:
 
 ### Paths
 - `DOCKER_CONFIG_ROOT`: `/opt/magenx` (default)
-- `CONTAINER_DATA_PATH`: `${DOCKER_CONFIG_ROOT}/data`
 - `MAGENTO_ROOT_PATH`: `${DOCKER_CONFIG_ROOT}/magento`
 - `CURRENT_SYMLINK`: `public/current` (active deployment)
 
 ### Security Tokens
 - Auto-generated during setup via `scripts/random_generator.sh`
 - Stored in `.env.secrets` file, loaded with `COMPOSE_ENV_FILES=.env,.env.secrets`
-- Includes: Redis, RabbitMQ, MariaDB, OpenSearch passwords
+- Includes: Redis, RabbitMQ, MariaDB passwords
 - Admin path randomized; RabbitMQ and Adminer only on the private admin hostname behind Cloudflare Access
 
 ---

@@ -1,62 +1,60 @@
 #!/usr/bin/env bash
+# OpenSearch requests from the stack directory (/opt/BRAND/docker): bash opensearch/os <command> [args]
+#   health | heap | shard | index | logs
+#   get <path> | delete <path> | put <path> <json file> | post <path> <json file>
+# No login: OpenSearch runs without the security plugin, on the backend network only.
+# The DHI runtime image has no curl: plain HTTP/1.0 over bash /dev/tcp inside the opensearch container,
+# like its health check. The request goes on stdin.
 
 . .env
 # the environment's .env.ENV overrides .env (STACK_ENV from ~/.bashrc, see docker.sh)
 [ ! -f ".env.${STACK_ENV:-production}" ] || . ".env.${STACK_ENV:-production}"
-. .env.secrets
 ENV_OVERRIDE=".env.${STACK_ENV:-production}"
 export COMPOSE_ENV_FILES=".env$([ ! -f "${ENV_OVERRIDE}" ] || echo ",${ENV_OVERRIDE}"),.env.secrets"
 
-DOCKER_EXEC="docker compose exec opensearch"
-OS_ENDPOINT="opensearch:9200"
-OS_LOGIN="curl -s -u admin:${OPENSEARCH_ADMIN_PASSWORD}"
-HEADER="Content-Type: application/json"
+# runs in the container: send stdin to opensearch, print the response body (HTTP/1.0 closes after it)
+SEND='exec 3<>/dev/tcp/127.0.0.1/$0 || exit 1
+IFS= read -r -d "" request || true
+printf "%s" "${request}" >&3
+body=0
+while IFS= read -r line || [[ -n ${line} ]]; do
+  line=${line%$'"'"'\r'"'"'}
+  if (( body )); then printf "%s\n" "${line}"; elif [[ -z ${line} ]]; then body=1; fi
+done <&3'
 
-function get() {
-  local api_path=$1
-  ${DOCKER_EXEC} ${OS_LOGIN} -H "${HEADER}" -X GET "${OS_ENDPOINT}/${api_path}"
+# request <method> <path> [json file]
+function request() {
+  local method=$1 path=$2 data="" length
+  [ -z "${3:-}" ] || data=$(jq -c . "$3") || return 1
+  length=$(printf '%s' "${data}" | LC_ALL=C wc -c)
+  printf '%s /%s HTTP/1.0\r\nHost: opensearch\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
+    "${method}" "${path#/}" "${length}" "${data}" \
+    | docker compose exec -T opensearch bash -c "${SEND}" "${OPENSEARCH_PORT:-9200}"
 }
 
-function put() {
-  local api_path=$1
-  local data=$2
-  jq . "${data}" | ${DOCKER_EXEC/exec/exec -T} ${OS_LOGIN} -X PUT "${OS_ENDPOINT}/${api_path}" \
-    -H "${HEADER}" \
-    -d @-
-}
-
-function post() {
-  local api_path=$1
-  local data=$2
-  jq . "${data}" | ${DOCKER_EXEC/exec/exec -T} ${OS_LOGIN} -X POST "${OS_ENDPOINT}/${api_path}" \
-    -H "${HEADER}" \
-    -d @-
-}
-
-function delete() {
-  local api_path=$1
-  ${DOCKER_EXEC} ${OS_LOGIN} -X DELETE "${OS_ENDPOINT}/${api_path}" -H "${HEADER}"
-}
+function get()    { request GET "$1"; }
+function delete() { request DELETE "$1"; }
+function put()    { request PUT "$1" "$2"; }
+function post()   { request POST "$1" "$2"; }
 
 function logs() {
   docker compose logs opensearch -f
 }
 
 function health() {
-  ${DOCKER_EXEC} ${OS_LOGIN} -H "${HEADER}" -X GET "${OS_ENDPOINT}/_cluster/health?human&pretty"
+  request GET "_cluster/health?human&pretty"
 }
 
 function heap() {
-  ${DOCKER_EXEC} ${OS_LOGIN} -H "${HEADER}" -X GET "${OS_ENDPOINT}/_nodes/stats/jvm?human&pretty" | grep 'heap' -A 20 -B 5
+  request GET "_nodes/stats/jvm?human&pretty" | grep 'heap' -A 20 -B 5
 }
 
 function shard() {
-  ${DOCKER_EXEC} ${OS_LOGIN} -H "${HEADER}" -X GET "${OS_ENDPOINT}/_cluster/allocation/explain?human&pretty"
+  request GET "_cluster/allocation/explain?human&pretty"
 }
 
 function index() {
-  ${DOCKER_EXEC} ${OS_LOGIN} -H "${HEADER}" -X GET "${OS_ENDPOINT}/_cat/indices?v&h=index,health,status,uuid,pri,rep,docs.count,docs.deleted,store.size,pri.store.size&s=store.size:desc"
+  request GET "_cat/indices?v&h=index,health,status,uuid,pri,rep,docs.count,docs.deleted,store.size,pri.store.size&s=store.size:desc"
 }
 
 "$@"
-

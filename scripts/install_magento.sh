@@ -79,7 +79,5 @@ docker compose run --rm -e MAGENTO_ADMIN_PASSWORD -e TIMEZONE --entrypoint /bin/
  --opensearch-host="opensearch" \
  --opensearch-port="9200" \
  --opensearch-index-prefix="${BRAND}" \
- --opensearch-enable-auth="1" \
- --opensearch-username="${BRAND}" \
- --opensearch-password="${OPENSEARCH_PASSWORD}"'
+ --opensearch-enable-auth="0"'
 fi

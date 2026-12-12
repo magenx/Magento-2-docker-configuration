@@ -3,8 +3,9 @@ map $http_host $mage_php_route {
     default  ${PHP_FPM};
 }
 
+## MAGENTO_ROOT_PATH/CURRENT_SYMLINK, rendered by compose at start (configs in docker-compose.yml)
 map $http_host $root_path {
-    default  "${MAGENTO_ROOT_PATH}";
+  include runtime/root_path.conf;
 }
 
 ## Map files to exclude from access log
@@ -13,15 +14,16 @@ map $uri $writelog {
   "~*\.(woff|jpg|png|gif|css|webp|js)$" 0;
 }
 
-## Map custom headers to profiler flags
+## Map custom headers to profiler flags, with fastcgi_param MAGE_PROFILER / MAGE_DB_PROFILER in conf_m2/php_backend.conf
+## The header value must equal PROFILER (.env.secrets), rendered by compose at start (configs in docker-compose.yml)
 # map $http_x_mage_profiler $mage_profiler {
 #    default "";
-#  ${PROFILER} "html";
+#  include runtime/profiler_html.conf;
 #}
 
 # map $http_x_mage_db_profiler $mage_db_profiler {
 #    default "";
-#  ${PROFILER} "true";
+#  include runtime/profiler_db.conf;
 #}
 
 ## Shop domain: DOMAIN from .env (or the .env.ENV override), rendered by compose when the container starts
@@ -94,17 +96,18 @@ geo $limit_internal {
     192.168.0.0/16 1;
 }
 
+# The private admin vhost (nginx:8081, sites-available/private_admin.conf) is not rate limited:
+# one admin page fires many XHRs (mui/index/render, grids), which 1r/s turns into 429s,
+# RabbitMQ and Adminer poll, and Cloudflare Access and Magento's login lockout gate it.
+map $server_port $limit_exempt {
+    default $limit_internal;
+    8081    1;
+}
+
 # Map limit all requests but exclude paths and internal traffic
 # (an empty key is not rate limited).
-# Admin is exempt: one admin page fires many XHRs (mui/index/render, grids),
-# which 1r/s turns into 429s, and the admin is already gated by the
-# ipset/allow.conf allowlist (conf_m2/admin.conf) or Cloudflare Access, and Magento's login lockout.
-# /rabbitmq/ and /mariadb/ are exempt for the same reason (UI polling), they exist
-# on the private admin vhost only (sites-available/private_admin.conf).
-map $limit_internal$request_uri $limit_all_request {
+map $limit_exempt$request_uri $limit_all_request {
     default $binary_remote_addr;
   "~^1" "";
   "~^0/(media|static)/" "";
-  "~^0/(index\.php/)?(${ADMIN_PATH}|adminhtml)(/|\?|$)" "";
-  "~^0/(rabbitmq|mariadb)/" "";
 }

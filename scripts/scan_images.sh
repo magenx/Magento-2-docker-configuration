@@ -4,8 +4,7 @@
 # Run it from the repo root, exceptions are read from .trivyignore there.
 # Exit code: 0 clean, 1 an image has a CRITICAL or HIGH CVE with a fixed version that .trivyignore does not list,
 # 2 a scan failed. CRITICAL or HIGH CVEs without a fix are listed as a count only and do not fail.
-# Only vulnerabilities are scanned, no secrets: the images carry the BUILD_SECRETS values on purpose
-# and a secret scan would print them.
+# Only vulnerabilities are scanned, no secrets.
 # Local images are read from docker, other refs straight from the registry (docker login for private ones).
 set -euo pipefail
 
