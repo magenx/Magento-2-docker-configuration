@@ -347,9 +347,9 @@ Versions below match `.env.template`, images are pinned by digest and updated by
 - [x] [MariaDB 11.4](https://hub.docker.com/hardened-images/catalog/dhi/mariadb) - high performing open source relational database, forked from MySQL.
 - [x] [Nginx 1.31](https://hub.docker.com/hardened-images/catalog/dhi/nginx) - web server and reverse proxy, with zstd module.
 - [x] [PHP 8.4](https://hub.docker.com/hardened-images/catalog/dhi/php) - PHP-FPM, Magento CLI with Composer 2 and n98-magerun2 (8.5 optional).
-- [x] [Varnish 8](https://hub.docker.com/hardened-images/catalog/dhi/varnish) - HTTP accelerator, full page cache, with vmod_dynamic.
+- [x] [Varnish 9](https://hub.docker.com/hardened-images/catalog/dhi/varnish) - HTTP accelerator, full page cache, with vmod_dynamic.
 - [x] [OpenSearch 3](https://hub.docker.com/hardened-images/catalog/dhi/opensearch) - search and analytics engine, with ICU and phonetic analysis plugins.
-- [x] [Valkey 8](https://hub.docker.com/hardened-images/catalog/dhi/valkey) - key-value store, separate `cache` and `session` instances.
+- [x] [Valkey 9](https://hub.docker.com/hardened-images/catalog/dhi/valkey) - key-value store, separate `cache` and `session` instances.
 - [x] [RabbitMQ 4](https://hub.docker.com/hardened-images/catalog/dhi/rabbitmq) - multi-protocol messaging broker for Magento queues.
 - [x] [imgproxy 4](https://github.com/imgproxy/imgproxy) - fast image resizing and conversion (webp / avif) from `pub/media`.
 - [x] [Supercronic](https://github.com/aptible/supercronic) - crontab-compatible job runner, designed for containers.
