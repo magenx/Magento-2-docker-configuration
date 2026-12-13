@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.5.0...v1.6.0) (2026-12-13)
+
+
+### Features
+
+* **php:** static php-fpm pool, process execution disabled in php.ini, dead PHP settings removed ([#331](https://github.com/magenx/Magento-2-docker-configuration/issues/331)) ([dd0c730](https://github.com/magenx/Magento-2-docker-configuration/commit/dd0c730a772c25451286e357412cea3c27658cef))
+
 ## [1.5.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.4.0...v1.5.0) (2026-12-12)
 
 
