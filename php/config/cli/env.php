@@ -105,7 +105,7 @@ return [
         'redis' => [
             'host' => 'session',
             'port' => '6379',
-            'password' => getenv('REDIS_PASSWORD'),
+            'password' => getenv('VALKEY_PASSWORD'),
             'timeout' => '2.5',
             'persistent_identifier' => getenv('BRAND').'_sess',
             'database' => '0',
@@ -140,7 +140,7 @@ return [
                     'database' => '0',
                     'persistent' => getenv('BRAND').'_cache',
                     'port' => '6380',
-                    'password' => getenv('REDIS_PASSWORD'),
+                    'password' => getenv('VALKEY_PASSWORD'),
                     'compress_data' => '1',
                     'compression_lib' => 'l4z',
                     '_useLua' => true,
