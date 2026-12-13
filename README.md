@@ -293,6 +293,8 @@ For a per-customer repository: images are built in GitHub Actions, pushed to `gh
 5. Pushes the new images and tags all 12 (`adminer` included, whatever `COMPOSE_PROFILES` says) with the release version as well (`BRAND-<service>:X.Y.Z`, same digest as the fingerprint tag). Attaches `docker-compose.release.yml` with the digests of all images and `sbom.tar.gz` (one SPDX file per image) to the draft release. Unchanged images keep their digest, so the server does not recreate those containers.
 6. Publishes the release.
 
+`.github/workflows/build-test.yml` runs on every pull request (and by hand): it builds all 12 images from `.env.template` with placeholder values (`BRAND=ci`, `DOMAIN=ci.example.com`, local image refs, generated passwords), then runs steps 3 and 4. Nothing is pushed. It needs only the `DHI_USER` / `DHI_PAT` secrets, no `.env` and no `BUILD_IMAGES`. Pull requests from forks get no secrets and are skipped.
+
 `.github/workflows/image-scan.yml` scans the images of the latest release every night for CVEs published since the release. Findings go into one open issue with label `image-cve`, which is updated and commented when they change and closed on a clean run.
 
 Repository setup:
