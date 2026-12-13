@@ -355,6 +355,8 @@ services:
         - path: ./php
           action: rebuild
     environment: &php_magento_env
+      # php-fpm.d/www.conf: pm.max_children (only php-fpm reads it)
+      PHP_FPM_MAX_CHILDREN:
       MARIADB_DATABASE:
       MARIADB_USER:
       MARIADB_PASSWORD:
