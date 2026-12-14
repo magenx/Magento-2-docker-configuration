@@ -37,6 +37,11 @@ docker compose exec -T -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb \
 docker compose --profile packistry up -d --no-build --no-deps --wait packistry
 # its start script migrates too, but that fails when the container started before the database existed
 docker compose exec -T packistry php artisan migrate --force --no-interaction
+# packages.description is varchar(255): longer composer.json descriptions fail the import on MariaDB
+# (SQLSTATE[22001] 1406 Data too long for column 'description'). Widen it, a no-op once it is TEXT.
+docker compose exec -T -e MYSQL_PWD="$PACKISTRY_DB_PASSWORD" mariadb \
+  mariadb -hmariadb -u"${PACKISTRY_DATABASE}" "${PACKISTRY_DATABASE}" -e "
+    ALTER TABLE packages MODIFY description TEXT NULL;"
 
 cat <<'MSG'
 
