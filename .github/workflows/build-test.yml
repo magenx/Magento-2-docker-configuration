@@ -51,11 +51,10 @@ jobs:
           sed -i \
             -e 's|^BRAND=.*|BRAND="ci"|' \
             -e 's|^DOMAIN=.*|DOMAIN="ci.example.com"|' \
-            -e 's|^PACKISTRY_DOMAIN=.*|PACKISTRY_DOMAIN="repo.ci.example.com"|' \
             -e 's|^IMAGE_REGISTRY=.*|IMAGE_REGISTRY="local"|' \
             -e 's|^IMAGE_TAG=.*|IMAGE_TAG="ci"|' \
             .env
-          grep -E '^(BRAND|DOMAIN|PACKISTRY_DOMAIN|IMAGE_REGISTRY|IMAGE_TAG)=' .env
+          grep -E '^(BRAND|DOMAIN|IMAGE_REGISTRY|IMAGE_TAG)=' .env
           cp .env.secrets.template .env.secrets
           bash scripts/random_generator.sh
 

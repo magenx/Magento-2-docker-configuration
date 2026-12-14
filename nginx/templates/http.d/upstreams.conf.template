@@ -4,5 +4,3 @@ upstream rabbitmq { zone rabbitmq_upstream 64k; server rabbitmq:15672 resolve ma
 # adminer profile (php-fpm): 502 on /mariadb/ while it is not running
 upstream adminer { zone adminer_upstream 64k; server adminer:9000 resolve; }
 upstream imgproxy { zone imgproxy_upstream 64k; server imgproxy:4593 resolve max_fails=3 fail_timeout=10s; }
-# packistry profile (roadrunner, RR_PORT): 502 on PACKISTRY_DOMAIN while it is not running
-upstream packistry { zone packistry_upstream 64k; server packistry:8080 resolve; }

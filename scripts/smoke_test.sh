@@ -4,7 +4,7 @@
 # Smoke tests of a running stack, after: docker compose up -d --wait (every service but magento and cloudflared)
 # Checks php extensions, composer, nginx -t, the cloudflared binary and the private admin vhost on 127.0.0.1:8081
 # (docker-compose.ci.yml): / answers 404, /rabbitmq/ the RabbitMQ UI, /mariadb/ the Adminer login page.
-# Starts adminer (profile "adminer") and, when PACKISTRY_DOMAIN is set, packistry (profile "packistry").
+# Starts adminer (profile "adminer") and packistry (profile "packistry").
 # Run from the repo root with COMPOSE_FILE and COMPOSE_ENV_FILES set.
 # Usage: bash scripts/smoke_test.sh   (run by the release and build-test workflows)
 # # ---------------------------------------------------------------------------------------------------------------------#
@@ -48,24 +48,16 @@ done
 # / never redirects to the admin path: it answers 404
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/)
 [ "${code}" = 404 ] || { echo "::error::nginx:8081/ answered ${code}, want 404 (no redirect to ADMIN_PATH)"; exit 1; }
-# packistry (profile packistry), when PACKISTRY_DOMAIN is set: database, container, nginx:80 server block.
-# Requested from the packistry container (it has curl and is on frontend): nginx:80 is not published in CI and
-# varnish answers 503 without a Magento health_check.php.
-if [ -n "${PACKISTRY_DOMAIN}" ]; then
-  bash scripts/install_packistry.sh
-  # a public repository straight in the database: the packistry CLI is interactive only
-  docker compose exec -T -e MYSQL_PWD="$(. ./.env.secrets && echo "${MARIADB_ROOT_PASSWORD}")" mariadb \
-    mariadb -uroot "${PACKISTRY_DATABASE}" -e "INSERT IGNORE INTO repositories (name, path, public, created_at, updated_at)
-      VALUES ('ci', 'ci', 1, NOW(), NOW());"
-  pk_curl() { docker compose exec -T packistry curl -s -o /dev/null -w '%{http_code}' -H "Host: ${PACKISTRY_DOMAIN}" "http://nginx$1"; }
-  body=$(docker compose exec -T packistry curl -s -H "Host: ${PACKISTRY_DOMAIN}" http://nginx/r/ci/packages.json)
-  grep -qF "https:\/\/${PACKISTRY_DOMAIN}\/r\/ci\/p2\/" <<< "${body}" \
-    || { echo "::error::packistry /r/ci/packages.json: ${body:0:300}"; exit 1; }
-  # only /r/ is public: the web UI, its api and the root repository answer 404
-  for path in / /api/me /packages.json; do
-    code=$(pk_curl "${path}")
-    [ "${code}" = 404 ] || { echo "::error::packistry ${path} answered ${code}, want 404"; exit 1; }
-  done
-fi
+# packistry (profile packistry): database, container, and its only client, the magento container, on backend
+bash scripts/install_packistry.sh
+# a public repository straight in the database: the packistry CLI is interactive only
+docker compose exec -T -e MYSQL_PWD="$(. ./.env.secrets && echo "${MARIADB_ROOT_PASSWORD}")" mariadb \
+  mariadb -uroot "${PACKISTRY_DATABASE}" -e "INSERT IGNORE INTO repositories (name, path, public, created_at, updated_at)
+    VALUES ('ci', 'ci', 1, NOW(), NOW());"
+# from the magento container, the registry client, with php only
+body=$(docker compose run --rm --no-deps --entrypoint php magento \
+  -r 'echo file_get_contents("http://packistry:8080/r/ci/packages.json");')
+grep -qF 'http:\/\/packistry:8080\/r\/ci\/p2\/' <<< "${body}" \
+  || { echo "::error::magento > packistry:8080/r/ci/packages.json: ${body:0:300}"; exit 1; }
 
 docker compose ps

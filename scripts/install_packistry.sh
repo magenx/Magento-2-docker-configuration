@@ -4,7 +4,7 @@
 # Install Packistry, the private Composer registry (profile packistry), see README.
 # Adds PACKISTRY_APP_KEY and PACKISTRY_DB_PASSWORD to .env.secrets when missing (servers bootstrapped before
 # Packistry), creates its MariaDB database and user, starts the container and runs its migrations.
-# Run as root from /opt/BRAND/docker, with mariadb running and PACKISTRY_DOMAIN set in .env.
+# Run as root from /opt/BRAND/docker, with mariadb running.
 # Safe to run again: it keeps existing secrets, the database and its data.
 # # ---------------------------------------------------------------------------------------------------------------------#
 
@@ -15,8 +15,6 @@ set -e
 [ ! -f ".env.${STACK_ENV:-production}" ] || . ".env.${STACK_ENV:-production}"
 ENV_OVERRIDE=".env.${STACK_ENV:-production}"
 export COMPOSE_ENV_FILES=".env$([ ! -f "${ENV_OVERRIDE}" ] || echo ",${ENV_OVERRIDE}"),.env.secrets"
-
-[ -n "${PACKISTRY_DOMAIN}" ] || { echo "  [!] set PACKISTRY_DOMAIN in .env first, e.g. repo.${DOMAIN}"; exit 1; }
 
 # secrets of servers bootstrapped before Packistry: appended once, never replaced
 if ! grep -q '^PACKISTRY_DB_PASSWORD=' .env.secrets; then
@@ -40,16 +38,14 @@ docker compose --profile packistry up -d --no-build --no-deps --wait packistry
 # its start script migrates too, but that fails when the container started before the database existed
 docker compose exec -T packistry php artisan migrate --force --no-interaction
 
-cat <<MSG
+cat <<'MSG'
 
-  Packistry is running. Public on https://${PACKISTRY_DOMAIN}/r/<repository>/ once:
-    - the load balancer sends ${PACKISTRY_DOMAIN} to varnish, like ${DOMAIN}
-    - varnish and nginx run a release with the packistry server block and know PACKISTRY_DOMAIN
-      (doco up -d varnish nginx-runtime nginx, with -f docker-compose.release.yml on release servers)
+  Packistry runs on http://packistry:8080 (backend network, magento container only).
   Add "packistry" to COMPOSE_PROFILES in .env so that doco up starts it. Then, interactive:
     doco exec packistry packistry add:user
     doco exec packistry packistry add:repository
     doco exec packistry packistry add:source
     doco exec packistry packistry add:package
     doco exec packistry packistry add:deploy-token
+  Composer setup of the magento container: see README, Private Composer registry.
 MSG
