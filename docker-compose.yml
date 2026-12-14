@@ -679,6 +679,8 @@ services:
       # mariadb and its only client, the magento container. Never on frontend: nginx, varnish and cloudflared
       # cannot reach it, so a tunnel route cannot publish it
       - backend
+      # outbound only (DNS and https to the package sources, e.g. api.github.com): backend may be internal
+      - packistry-egress
     volumes:
       # dist archives (/data/archives); its start script also creates an unused sqlite file there
       - packistry:/data
@@ -733,6 +735,8 @@ services:
 networks:
   frontend:
   backend:
+  # packistry only: its way out to the package sources, no other container joins it
+  packistry-egress:
   
 # -----------------------------------------------------------------------------------------------------------------------
 #   Named volumes

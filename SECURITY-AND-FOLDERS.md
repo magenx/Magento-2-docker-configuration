@@ -24,6 +24,7 @@ Each service runs as a non-root user with specific UID:
 Two isolated Docker networks:
 - **frontend**: Public-facing services (nginx, varnish, cache, session, rabbitmq, imgproxy, cron, cloudflared; adminer with the `adminer` profile)
 - **backend**: Database and search services (mariadb, opensearch, php, cron, magento; adminer with the `adminer` profile, packistry with the `packistry` profile)
+- **packistry-egress** (`packistry` profile): packistry only, its outbound requests to the package sources (e.g. `api.github.com`)
 - **cloudflared** (starts with the stack): joins frontend and connects outbound to Cloudflare. Nothing is published on the host; its hostname to `nginx:8081` (Magento admin, `/rabbitmq/`, `/mariadb/`) and the Cloudflare Access applications in front of it are set in the Zero Trust dashboard
 
 ### 4. **Password Security**

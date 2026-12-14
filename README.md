@@ -248,7 +248,7 @@ doco run --rm magento cache:flush
                                                  imports tags from GitHub / GitLab / Gitea / Bitbucket (outbound)
 ```
 - The upstream image (`PACKISTRY_IMAGE`) is pinned by digest and runs as a non-root user, with all capabilities dropped. It is not `read_only`: its start script writes Laravel caches and supervisord logs inside `/var/www/html`.
-- It is on `backend` only, with mariadb, opensearch, php, cron and magento.
+- It is on `backend`, with mariadb, opensearch, php, cron and magento, and on `packistry-egress`, a network of its own for outbound requests to the package sources: on a server where `backend` is internal, the container would otherwise get `SERVFAIL` for `github.com`.
 - No webhooks reach it. After you push a new tag, import it with `rebuild:package` (below).
 
 Setup, once:
@@ -257,7 +257,7 @@ Setup, once:
 ```
 bash scripts/install_packistry.sh
 ```
-3. Create a private repository (e.g. `modules`), a source (a GitHub token with read access to the module repositories), the packages and a deploy token for the repository. The commands are interactive:
+3. Create a private repository (e.g. `modules`), a source, the packages and a deploy token for the repository. For a GitHub source, the base URL is the API, `https://api.github.com` (not `https://github.com`, the prompt's placeholder), with a token that can read the module repositories. The commands are interactive:
 ```
 doco exec packistry packistry add:user
 doco exec packistry packistry add:repository
