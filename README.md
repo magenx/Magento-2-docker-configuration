@@ -107,7 +107,7 @@ Required values:
 | `CRYPT_KEY` / `GRAPHQL_ID_SALT` | `.env.secrets`: Magento keys (set before install, keep secret) |
 | `TIMEZONE` | e.g. `Europe/Berlin` |
 
-Optional: memory sizes (`VALKEY_*_SIZE`, `VARNISH_SIZE`, `OPENSEARCH_XMS/XMX`), `PHP_EXTENSION`, `PIE_MODULES`, PHP 8.4 / 8.5 image block, imgproxy settings, `COMPOSE_PROFILES="adminer"` for the MariaDB web UI.  
+Optional: memory sizes (`VALKEY_*_SIZE`, `VARNISH_SIZE`, `OPENSEARCH_XMS/XMX`), `PHP_EXTENSION`, `PIE_MODULES`, PHP 8.4 / 8.5 image block, imgproxy settings, `COMPOSE_PROFILES="adminer"` for the MariaDB web UI, `packistry` for the [private Composer registry](#package-private-composer-registry-packistry).  
 After Step 1 finishes, check the generated passwords at the end of `.env.secrets`.  
 Compose stops with `missing, load .env.secrets` if it runs without the secrets file.
 
@@ -237,6 +237,48 @@ doco run --rm magento cache:flush
 ```
 - nginx does not know `ADMIN_PATH`: it is in the php environment only (`app/etc/env.php`). Magento serves the admin on the custom URL's host only, the admin path on `DOMAIN` answers 404. Check: `curl -s -o /dev/null -w '%{http_code}' https://DOMAIN/<ADMIN_PATH>/`.
 - Back to the admin on `DOMAIN`: `config:set admin/url/use_custom 0`, then run the check above. Delete the `stores` / `0` `web/secure/base_url` and `web/unsecure/base_url` rows if they still hold the private hostname, flush the cache. The admin is then public on `DOMAIN`, guarded only by the random `ADMIN_PATH` and the Magento login.
+
+<br />
+
+# :package: Private Composer registry (Packistry)
+[Packistry](https://packistryphp.com) serves your own Composer packages (e.g. the shop's modules) from a private registry on its own hostname, `PACKISTRY_DOMAIN`, with the stack's MariaDB. Profile `packistry`, off by default. It takes the same path as the shop, so nothing new is published on the host:
+```
+ composer --HTTPS--> load balancer --> [ varnish ]  pass for PACKISTRY_DOMAIN, never cached
+                                           |
+                                       [ nginx:80 ]  sites-available/packistry.conf: /r/<repository>/ only
+                                           |
+                                    [ packistry:8080 ] --> [ mariadb ]  database PACKISTRY_DATABASE
+                                    archives in the packistry volume
+```
+- Only `/r/<repository>/` is public: Composer metadata, dist archives, uploads and webhooks of named repositories. The web UI, its `/api` and the root repository answer 404. Manage it with the `packistry` CLI.
+- Private repositories answer 404 without a token. Clients use a deploy token (`pkdt-...`) or a personal token (`pkpat-...`).
+- The upstream image (`PACKISTRY_IMAGE`) is pinned by digest and runs as a non-root user, with all capabilities dropped. It is not `read_only`: its start script writes Laravel caches and supervisord logs inside `/var/www/html`.
+- Varnish sends every host to nginx with the Magento health probe. When Magento is down, the registry answers 503 too.
+
+Setup, once:
+1. Set `PACKISTRY_DOMAIN` in `.env`, e.g. `repo.domain.com`. Add `packistry` to `COMPOSE_PROFILES`, e.g. `COMPOSE_PROFILES="adminer,packistry"`.
+2. Point the hostname at the load balancer, with the same target as `DOMAIN` (varnish on `HOST_PRIVATE_IP:HOST_PRIVATE_PORT`) and a TLS certificate for it.
+3. Deploy a release with this change, so that nginx has the `packistry.conf` server block. `up` recreates varnish and nginx with the new `PACKISTRY_DOMAIN`.
+4. Create the database and user, add the missing secrets (`PACKISTRY_APP_KEY`, `PACKISTRY_DB_PASSWORD`) to `.env.secrets`, and start the container:
+```
+bash scripts/install_packistry.sh
+```
+5. Create the repository, the source and the packages. The commands are interactive:
+```
+doco exec packistry packistry add:user
+doco exec packistry packistry add:repository
+doco exec packistry packistry add:source
+doco exec packistry packistry add:package
+doco exec packistry packistry add:deploy-token
+```
+6. On each Composer client, e.g. for a repository named `modules`:
+```
+composer config repositories.modules composer https://repo.domain.com/r/modules
+composer config bearer.repo.domain.com pkdt-...
+```
+On a server of this stack, put the token in `COMPOSER_AUTH` in `.env.secrets` instead, next to the `repo.magento.com` keys: `"bearer": {"repo.domain.com": "pkdt-..."}`.
+
+Back up the `packistry` database with the others, plus the `packistry` volume (archives). `PACKISTRY_APP_KEY` encrypts the stored source tokens: keep it with `.env.secrets`. Other commands: `doco exec packistry packistry list`.
 
 <br />
 

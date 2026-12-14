@@ -140,7 +140,7 @@ services:
       - OPENSEARCH_JAVA_OPTS=${OPENSEARCH_XMS} ${OPENSEARCH_XMX} -XX:-UseBASE64Intrinsics
     expose:
       - "${OPENSEARCH_PORT}"
-    # backend only: php, magento, cron (and adminer). No security plugin, so whatever reaches it has full
+    # backend only: php, magento, cron (and adminer, packistry). No security plugin, so whatever reaches it has full
     # access; never on frontend (varnish, nginx, imgproxy, cloudflared)
     networks:
       - backend
@@ -293,6 +293,8 @@ services:
           action: rebuild
     environment:
       DOMAIN:
+      # Packistry hostname (profile packistry): default.vcl passes its requests, never cached. Empty: no pass.
+      PACKISTRY_DOMAIN: ${PACKISTRY_DOMAIN:-}
       # never empty: default.vcl bypasses the cache for requests whose profiler header equals it
       PROFILER: ${PROFILER:?}
     depends_on:
@@ -460,6 +462,8 @@ services:
         target: /etc/nginx/runtime/profiler_html.conf
       - source: nginx_profiler_db
         target: /etc/nginx/runtime/profiler_db.conf
+      - source: nginx_packistry_server_name
+        target: /etc/nginx/runtime/packistry_server_name.conf
     <<: [*logger, *hardening]
     read_only: false
 
@@ -496,6 +500,7 @@ services:
       com.magenx.nginx.domain: "${DOMAIN:?}"
       com.magenx.nginx.root_path: "${MAGENTO_ROOT_PATH:?}/${CURRENT_SYMLINK:?}"
       com.magenx.nginx.profiler: "${PROFILER:?}"
+      com.magenx.nginx.packistry_domain: "${PACKISTRY_DOMAIN:-}"
     expose:
       - "${NGINX_PORT}"
     networks:
@@ -644,6 +649,55 @@ services:
     <<: [*ulimits, *logger, *hardening]
 
 # -----------------------------------------------------------------------------------------------------------------------
+#   Packistry: private Composer registry (the shop's own packages, e.g. its modules) on PACKISTRY_DOMAIN, profile
+#   "packistry", see README. Upstream image, pinned by digest in .env. Same path as the shop: load balancer > varnish
+#   (pass, never cached) > nginx:80 (sites-available/packistry.conf, /r/<repository>/ only) > packistry:8080.
+#   Managed with its CLI: doco exec packistry packistry <command>. Database and user in mariadb
+#   (scripts/install_packistry.sh), archives in the packistry volume.
+#   Not read_only: its start script writes the laravel caches and the supervisord logs inside /var/www/html.
+# -----------------------------------------------------------------------------------------------------------------------
+  packistry:
+    container_name: packistry
+    hostname: packistry
+    image: ${PACKISTRY_IMAGE}
+    profiles: [packistry]
+    environment:
+      # PACKISTRY_APP_KEY and PACKISTRY_DB_PASSWORD in .env.secrets, without :? so that compose still runs on a
+      # server without the profile; scripts/install_packistry.sh adds them
+      APP_KEY: ${PACKISTRY_APP_KEY:-}
+      APP_URL: https://${PACKISTRY_DOMAIN:-}
+      # nginx is the only client: no port is published, packistry is on the docker networks only
+      TRUSTED_PROXIES: "*"
+      # roadrunner http port, unprivileged; upstream packistry in nginx http.d/upstreams.conf
+      RR_PORT: "8080"
+      DB_CONNECTION: mariadb
+      DB_HOST: mariadb
+      DB_PORT: ${MARIADB_PORT}
+      DB_DATABASE: ${PACKISTRY_DATABASE}
+      DB_USERNAME: ${PACKISTRY_DATABASE}
+      DB_PASSWORD: ${PACKISTRY_DB_PASSWORD:-}
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    expose:
+      - "8080"
+    networks:
+      # nginx
+      - frontend
+      # mariadb
+      - backend
+    volumes:
+      # dist archives (/data/archives); its start script also creates an unused sqlite file there
+      - packistry:/data
+    restart: unless-stopped
+    healthcheck:
+      # laravel health route: 200 once roadrunner serves requests (it does not check the database)
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/up"]
+      <<: *healthcheck_default
+    <<: [*ulimits, *logger, *hardening]
+    read_only: false
+
+# -----------------------------------------------------------------------------------------------------------------------
 #   Adminer: MariaDB web UI, MySQL-only build on the stack's php-fpm image (php/Dockerfile target adminer). Served at
 #   /mariadb/ of the private admin vhost (nginx:8081), reached through the cloudflared tunnel behind its
 #   own Access path application. Profile "adminer", see README.
@@ -702,6 +756,7 @@ volumes:
   nginx-cache:
   nginx-logs:
   nginx-runtime:
+  packistry:
 
 # -----------------------------------------------------------------------------------------------------------------------
 #   nginx settings that differ per project or environment, or are secrets, rendered from DOMAIN, MAGENTO_ROOT_PATH,
@@ -738,3 +793,8 @@ configs:
   nginx_profiler_db:
     content: |
       "${PROFILER:?}" "true";
+  ## PACKISTRY_DOMAIN (profile packistry): server_name of sites-available/packistry.conf. Unset, a name that no
+  ## request carries (.invalid, RFC 2606), so that the server block matches nothing.
+  nginx_packistry_server_name:
+    content: |
+      server_name ${PACKISTRY_DOMAIN:-packistry.invalid};

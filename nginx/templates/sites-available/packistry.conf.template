@@ -1,0 +1,25 @@
+## Packistry, private Composer registry on PACKISTRY_DOMAIN (profile packistry), behind varnish like the shop
+## (default.vcl passes this host, nothing is cached). Managed with the packistry CLI, so only the Composer
+## endpoints of named repositories are public: /r/<repository>/ (packages.json, p2 metadata, dist archives,
+## uploads with a deploy token, webhooks under /r/<repository>/incoming/). The web UI, its /api and the root
+## repository answer 404.
+server {
+  listen nginx:80;
+  ## server_name PACKISTRY_DOMAIN, rendered by compose at start (configs in docker-compose.yml)
+  include runtime/packistry_server_name.conf;
+
+  ## Location headers stay relative: TLS ends at the load balancer, nginx sees http
+  absolute_redirect off;
+
+  ## Composer repositories, the request URI goes through unchanged. Proxy headers (Host, X-Forwarded-*)
+  ## come from http.d/proxy.conf. Packistry checks the token of every private repository itself.
+  location ^~ /r/ {
+    proxy_pass http://packistry;
+    ## package uploads (POST /r/<repository>/<vendor>/<name>)
+    client_max_body_size 64m;
+  }
+
+  location / {
+    return 404;
+  }
+}

@@ -31,6 +31,12 @@ sub vcl_recv {
     set req.backend_hint = this.backend("nginx", "80");
 
     set req.http.X-Forwarded-Proto = "https";
+
+    # Packistry, private Composer registry (profile packistry): its metadata and archives depend on the
+    # token of the request, never cache them. Empty PACKISTRY_DOMAIN: no host matches.
+    if (std.getenv("PACKISTRY_DOMAIN") != "" && std.tolower(req.http.host) == std.tolower(std.getenv("PACKISTRY_DOMAIN"))) {
+        return (pass);
+    }
 	
     if (req.restarts > 0) {
         set req.hash_always_miss = true;

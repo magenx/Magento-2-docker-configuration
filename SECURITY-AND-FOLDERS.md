@@ -22,8 +22,8 @@ Each service runs as a non-root user with specific UID:
 
 ### 3. **Network Segmentation**
 Two isolated Docker networks:
-- **frontend**: Public-facing services (nginx, varnish, cache, session, rabbitmq, imgproxy, cron, cloudflared; adminer with the `adminer` profile)
-- **backend**: Database and search services (mariadb, opensearch, php, cron, magento; adminer with the `adminer` profile)
+- **frontend**: Public-facing services (nginx, varnish, cache, session, rabbitmq, imgproxy, cron, cloudflared; adminer with the `adminer` profile, packistry with the `packistry` profile)
+- **backend**: Database and search services (mariadb, opensearch, php, cron, magento; adminer with the `adminer` profile, packistry with the `packistry` profile)
 - **cloudflared** (starts with the stack): joins frontend and connects outbound to Cloudflare. Nothing is published on the host; its hostname to `nginx:8081` (Magento admin, `/rabbitmq/`, `/mariadb/`) and the Cloudflare Access applications in front of it are set in the Zero Trust dashboard
 
 ### 4. **Password Security**
@@ -57,7 +57,7 @@ ACL: u:UID:rwX,g:UID:rwX,o::-
 ### 7. **Service Security Configuration**
 - **PHP**: `expose_php=Off`, `display_errors=Off`, opcache enabled
 - **Redis**: Password protected, maxmemory policies, lazyfree enabled
-- **OpenSearch**: security plugin disabled (no TLS, users or passwords, nothing secret in the image), demo config off. Holds the catalog index only and is on the `backend` network: php, magento, cron and adminer reach it, never nginx, varnish, imgproxy or cloudflared
+- **OpenSearch**: security plugin disabled (no TLS, users or passwords, nothing secret in the image), demo config off. Holds the catalog index only and is on the `backend` network: php, magento, cron, adminer and packistry reach it, never nginx, varnish, imgproxy or cloudflared
 - **RabbitMQ**: Custom vhost, user authentication required
 - **Varnish**: ACL for PURGE requests (internal networks only), X-Powered-By/Server headers removed
 
