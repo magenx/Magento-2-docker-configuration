@@ -269,7 +269,7 @@ doco exec packistry packistry add:deploy-token
 ```
 COMPOSER_AUTH='{"http-basic": {"repo.magento.com": {"username": "...","password": "..."}}, "bearer": {"packistry:8080": "pkdt-..."}}'
 ```
-Then add the repository to the shop's `composer.json`. `secure-http` off lets composer use the plain http URL. It is a project-wide setting: composer then also accepts `http://` URLs from other repositories, while `https://` ones are still verified.
+Then add the repository to the shop's `composer.json`. The URL ends in the repository's path: `/r/modules` for path `modules`; a repository created with an empty path is the root repository, `http://packistry:8080` (`/r/...` then answers 404). `secure-http` off lets composer use the plain http URL. It is a project-wide setting: composer then also accepts `http://` URLs from other repositories, while `https://` ones are still verified.
 ```
 doco run --rm magento composer config repositories.modules composer http://packistry:8080/r/modules
 doco run --rm magento composer config secure-http false
