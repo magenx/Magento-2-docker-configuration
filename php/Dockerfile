@@ -12,6 +12,7 @@ ARG PHP_IMAGE
 ARG PIE_IMAGE
 ARG BUSYBOX_IMAGE
 ARG COMPOSER_IMAGE
+ARG GO_DEV_IMAGE
 
 # ---------------------------------------------------------------------
 #  Tool images
@@ -19,6 +20,30 @@ ARG COMPOSER_IMAGE
 FROM ${PIE_IMAGE}      AS pie
 FROM ${BUSYBOX_IMAGE}  AS busybox
 FROM ${COMPOSER_IMAGE} AS composer
+
+# ---------------------------------------------------------------------
+#  supercronic for the cron target, built from source with the DHI Go toolchain:
+#  Go security fixes arrive with a repin of GO_DEV_IMAGE, not with an upstream release.
+#  The tag must resolve to SUPERCRONIC_COMMIT, modules are checked against go.sum.
+# ---------------------------------------------------------------------
+FROM ${GO_DEV_IMAGE} AS supercronic
+
+ARG SUPERCRONIC_VERSION
+ARG SUPERCRONIC_COMMIT
+
+WORKDIR /src
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build <<EOF
+  set -e
+  git clone --quiet --depth 1 --branch "${SUPERCRONIC_VERSION}" https://github.com/aptible/supercronic.git .
+  commit=$(git rev-parse HEAD)
+  [ "${commit}" = "${SUPERCRONIC_COMMIT}" ] || { echo "supercronic: ${SUPERCRONIC_VERSION} is ${commit}, expected ${SUPERCRONIC_COMMIT}"; exit 1; }
+  export CGO_ENABLED=0 GOFLAGS=-mod=readonly
+  go mod download
+  go mod verify
+  mkdir -p /out
+  go build -trimpath -ldflags "-s -w -X main.Version=${SUPERCRONIC_VERSION}" -o /out/supercronic .
+  /out/supercronic -version
+EOF
 
 # ---------------------------------------------------------------------
 #  SHARED BUILDER php compiled once, consumed by all three targets
@@ -212,25 +237,11 @@ EOF
 # cron
 FROM build AS build-cron
 
-ARG TARGETARCH
-ARG SUPERCRONIC_SHA1SUM_AMD64
-ARG SUPERCRONIC_SHA1SUM_ARM64
-ARG SUPERCRONIC_URL
-
 COPY config/cli/ /tmp/cli/
 
 RUN <<EOF
   set -e
   envsubst < /tmp/cli/zz-cli-override.ini > ${PHP_INI_DIR}/conf.d/zz-cli-override.ini
-
-  case "${TARGETARCH}" in
-    amd64) SUPERCRONIC_SHA1SUM="${SUPERCRONIC_SHA1SUM_AMD64}" ;;
-    arm64) SUPERCRONIC_SHA1SUM="${SUPERCRONIC_SHA1SUM_ARM64}" ;;
-    *) echo "supercronic: unsupported arch ${TARGETARCH}"; exit 1 ;;
-  esac
-  curl -fsSL "${SUPERCRONIC_URL}/supercronic-linux-${TARGETARCH}" -o /tmp/supercronic
-  echo "${SUPERCRONIC_SHA1SUM}  /tmp/supercronic" | sha1sum -c -
-  chmod +x /tmp/supercronic
 EOF
 
 # =====================================================================
@@ -278,7 +289,7 @@ FROM magento-base AS cron
 
 COPY --from=build-cron ${PHP_INI_DIR}/conf.d/                       ${PHP_INI_DIR}/conf.d/
 COPY --chmod=644 config/cron/crontab                                /etc/crontab
-COPY --from=build-cron /tmp/supercronic                             /usr/local/bin/supercronic
+COPY --from=supercronic /out/supercronic                            /usr/local/bin/supercronic
 
 # =====================================================================
 #  RUNTIME: magento  (service magento) default target
