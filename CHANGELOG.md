@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.1](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.6.0...v1.6.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **images:** PHP 8.4.29, RabbitMQ 4.4.2, cloudflared 2026.12.1, supercronic from source, every dhi.io image repinned ([#333](https://github.com/magenx/Magento-2-docker-configuration/issues/333)) ([562f30b](https://github.com/magenx/Magento-2-docker-configuration/commit/562f30b4ad5218d5d37bf224e76288c359ba7693))
+
 ## [1.6.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.5.0...v1.6.0) (2026-12-13)
 
 
