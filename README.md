@@ -82,7 +82,7 @@ What the script does, in order:
 4. Adds alias `doco='docker compose'` to `~/.bashrc` and makes `~/.bash_profile` source `~/.bashrc` for login shells.
 5. Clones this repository into `/opt/BRAND/docker` and moves you there.
 6. Copies `.env.template` to `.env` (unless the repository has a committed `.env`) and `.env.secrets.template` to `.env.secrets`. Adds `export STACK_ENV=ENV` and `export COMPOSE_ENV_FILES=.env[,.env.ENV],.env.secrets` to `~/.bashrc`, so compose loads the env files in every shell (`screen`, `su` without `-` too). Then **opens them in `vim`** (see Step 2).
-7. `scripts/random_generator.sh` appends random passwords for all services, plus a random admin path and profiler key, to `.env.secrets`.
+7. `scripts/random_generator.sh` appends random passwords for all services, plus a random admin path, profiler key and varnish secret, to `.env.secrets`.
 8. `scripts/web_directory.sh` creates the `/opt/BRAND/magento` release layout, first release folder and `current` symlink, sets owner `165532`, permissions and ACL.
 9. Tightens permissions on `/opt/BRAND/docker`, sets `.env.secrets` to `600` and raises kernel key limits (`/etc/sysctl.d/99-docker-maxkeys.conf`).
 
@@ -318,8 +318,8 @@ The images are built once from `.env` and run in every environment (production, 
 
 `STACK_ENV` (default `production`) names the server's environment. `docker.sh BRAND --env staging` writes `STACK_ENV=staging` and `COMPOSE_ENV_FILES=.env,.env.staging,.env.secrets` to `~/.bashrc`: compose reads the files in that order and a later file wins. The scripts that source `.env` (`install_magento.sh`, `web_directory.sh`, `opensearch/os`, `rabbitmq/create_user.sh`, `opcache.sh`) load `.env.ENV` after it too.
 
-- `DOMAIN`, `MAGENTO_ROOT_PATH`, `CURRENT_SYMLINK`, `ADMIN_PATH` and `PROFILER` are not built into the nginx, php, magento and cron images. For nginx, compose renders `server_name`, the shop domain, the CORS origin and the store code maps from `DOMAIN`, the document root from `MAGENTO_ROOT_PATH`/`CURRENT_SYMLINK`, and the profiler map keys from `PROFILER` at `up` (`configs` in `docker-compose.yml`, Docker Compose 2.23.1 or later). Compose cannot copy configs into a read-only container, so the one-shot service `nginx-runtime` (the nginx image, `nginx -v`) receives them in the `nginx-runtime` volume and exits (`Exited (0)` in `doco ps -a` is expected); nginx mounts that volume read-only at `/etc/nginx/runtime/` and has no shell. A changed value recreates both on the next `up`, no rebuild. php-fpm reads `MAGENTO_ROOT_PATH` and `CURRENT_SYMLINK` from its environment in `php-fpm.conf` and `www.conf` (`${VAR}`), cron through `/bin/sh` in `/etc/crontab`, varnish `DOMAIN` and `PROFILER`, Magento (`app/etc/env.php`) `ADMIN_PATH`, which nginx does not use.
-- A value built into an image (an `ARG` of a Dockerfile: `TIMEZONE`, `PHP_FPM`, ...) is the same in every environment. `scripts/check_env_overrides.sh` fails the release when `.env.staging` sets one.
+- `DOMAIN`, `MAGENTO_ROOT_PATH`, `CURRENT_SYMLINK`, `ADMIN_PATH`, `PROFILER`, `TIMEZONE`, `PHP_RUNTIME_INI`, `VARNISH_CUSTOM_VCL` and `VARNISH_SECRET` are not built into any image. For nginx, compose renders `server_name`, the shop domain, the CORS origin and the store code maps from `DOMAIN`, the document root from `MAGENTO_ROOT_PATH`/`CURRENT_SYMLINK`, and the profiler map keys from `PROFILER` at `up` (`configs` in `docker-compose.yml`, Docker Compose 2.23.1 or later). Compose cannot copy configs into a read-only container, so the one-shot service `runtime-config` (the nginx image, `nginx -v`) receives them in the `nginx-runtime`, `php-runtime` and `varnish-runtime` volumes and exits (`Exited (0)` in `doco ps -a` is expected); nginx, php, magento, cron and varnish mount those volumes read-only and have no shell. It runs again on every `up`; a changed value recreates the containers that read it, no rebuild. php-fpm reads `MAGENTO_ROOT_PATH`, `CURRENT_SYMLINK` and `TIMEZONE` from its environment in `php-fpm.conf` and `www.conf` (`${VAR}`), php `TIMEZONE` in its ini files, cron through `/bin/sh` in `/etc/crontab`, varnish `DOMAIN` and `PROFILER`, Magento (`app/etc/env.php`) `ADMIN_PATH`, which nginx does not use. The nginx, php, magento, cron, adminer and varnish images ship `/usr/share/zoneinfo`, compose sets `TZ` from `TIMEZONE`.
+- A value built into an image (an `ARG` of a Dockerfile: `PHP_FPM`, `PHP_EXTENSION`, ...) is the same in every environment. `scripts/check_env_overrides.sh` fails the release when `.env.staging` sets one.
 - Outside this repository: point the staging host name at the staging server or load balancer, and set Magento's base URLs on the staging database to it.
 - New environment: commit `.env.ENV`, then `docker.sh BRAND --env ENV` on its servers.
 
@@ -340,6 +340,37 @@ Which images contain a library, e.g. after a new CVE: download the SBOMs of the 
 gh release download vX.Y.Z -p sbom.tar.gz && tar -xzf sbom.tar.gz
 jq -r '.packages[] | "\(.name) \(.versionInfo)"' php.spdx.json | grep -i openssl
 ```
+
+### Platform images
+One provider can build one image set and run it for many customers. No customer value is built into an image, so every customer runs the same images, and customers differ only in `.env` and `.env.secrets`. Customer values are `BRAND`, `DOMAIN`, `TIMEZONE`, sizes, passwords, `PHP_RUNTIME_INI` and `VARNISH_CUSTOM_VCL`. The provider builds, scans, patches and signs off one set per release.
+
+**Platform repository** (the provider's, built by `release.yml`):
+- `IMAGE_PREFIX` set to a fixed name, e.g. `magento`. Images become `ghcr.io/<provider>/magento-<service>`, with no customer name in them.
+- Everything built into the images is the same for every customer: base images, `PHP_EXTENSION`, `PIE_MODULES`, `nginx/templates` and the varnish `default.vcl`.
+- `PHP_EXTENSION_OPTIONAL`, `PIE_MODULES_OPTIONAL` and `PHP_BUILD_PACKAGES`: extensions any customer may need. They are built into the php, magento and cron images but are not loaded. A customer turns one on with `extension=NAME` in `PHP_RUNTIME_INI`, or `zend_extension=NAME` for a Zend extension such as xdebug. Keep this list to what customers ask for: every extension in it is scanned and patched, loaded or not.
+
+**Customer server** (`/opt/BRAND/docker`): this repository at the platform release tag, with the customer's own `.env`, optional `.env.ENV` and `.env.secrets`. Keep the customer `.env` files in a small customer repository: they hold no Dockerfiles.
+- `IMAGE_REGISTRY` and `IMAGE_PREFIX` are the platform's. `BRAND` is the customer's: it names the database, users, queue vhost, cache prefixes and paths, never an image.
+- `PHP_RUNTIME_INI`: php.ini lines for this customer. php, magento and cron load them last (`conf.d/zzz-runtime.ini`), so they win over the image defaults.
+- `VARNISH_CUSTOM_VCL`: VCL for this customer. `default.vcl` includes it before its own subroutines, so a `sub vcl_recv` there runs first. Check it on the server with `doco exec varnish varnishadm vcl.list` after `up`. A compile error stops varnish, and `doco logs varnish` shows it.
+- Both are multi-line values in single quotes, taken as written, with no `$` interpolation. See the examples in `.env.template`. A change recreates the containers that read it on the next `up`.
+- The server pulls the platform images and needs read access to the platform packages (`docker login ghcr.io`, PAT with `read:packages`). It does not log in to `dhi.io`.
+- Deploy with the platform release's lock file:
+  ```
+  gh release download vX.Y.Z -R <provider>/<platform-repo> -p docker-compose.release.yml --clobber
+  doco -f docker-compose.yml -f docker-compose.release.yml pull
+  doco -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
+  ```
+
+**A customer needs something the platform images do not have** (an extension outside the optional list, a patched module): give that customer a small overlay image `FROM ghcr.io/<provider>/magento-php:X.Y.Z` in their customer repository, and rebuild it when the platform tag changes. Do not fork the platform Dockerfiles per customer.
+
+**Upgrading a server installed before platform images:**
+1. `.env.secrets` has no `VARNISH_SECRET`. Compose stops with `environment variable "VARNISH_SECRET" required by secret`. Do not re-run `scripts/random_generator.sh`, it replaces every password. Append the one value:
+   ```
+   echo "VARNISH_SECRET=$(head -c 500 /dev/urandom | tr -dc 'a-zA-Z0-9' | fold -w 40 | head -n 1)" >> .env.secrets
+   ```
+2. The one-shot `nginx-runtime` is now `runtime-config`. Remove the old container with `doco up -d --remove-orphans`.
+3. An empty `IMAGE_PREFIX` keeps the old image names (`BRAND-<service>`).
 
 <br />
 

@@ -48,7 +48,8 @@ ACL: u:UID:rwX,g:UID:rwX,o::-
 ### 6. **Container Security Hardening**
 - **ulimits**: Increased file descriptors (65536) and memlock (-1)
 - **capabilities**: all dropped (`cap_drop: ALL`), `no-new-privileges:true`
-- **read-only root filesystem**: `read_only: true` on all containers, writable paths are volumes or tmpfs only. The one exception is the one-shot `nginx-runtime` (no network, exits after `nginx -v`): compose copies the per-environment nginx settings (`DOMAIN`) into its volume, which compose cannot do in a read-only container; nginx mounts that volume read-only
+- **read-only root filesystem**: `read_only: true` on all containers, writable paths are volumes or tmpfs only. The one exception is the one-shot `runtime-config` (no network, exits after `nginx -v`): compose copies the per-customer and per-environment settings (`DOMAIN`, `PHP_RUNTIME_INI`, `VARNISH_CUSTOM_VCL`) and the varnish secret (`VARNISH_SECRET`, owner `DHI_STACK_UID`, mode 0400) into its volumes, which compose cannot do in a read-only container; nginx, php, magento, cron and varnish mount those volumes read-only
+- **no secrets in images**: every password, key and the varnish secret come from `.env.secrets` at start, an image pulled by anyone holds none
 - **pids_limit**: `CONTAINER_PIDS_LIMIT` (default 1024) processes per container
 - **read-only mounts**: Application code mounted read-only for nginx and php-fpm
 - **tmpfs**: `/tmp` on every container (owner `DHI_STACK_UID`, mode 1770), Varnish working dir (256MB, mode 1770)
@@ -124,6 +125,7 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var      # Read-write runtime
   - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media  # Read-write media
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases          # Read-write releases
+  - php-runtime:/etc/php/runtime:ro                               # PHP_RUNTIME_INI, written by runtime-config
 ```
 
 #### Nginx Container
@@ -135,7 +137,7 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro       # Read-only releases
   - nginx-logs:/var/log/nginx                                     # Logs (named volume)
   - nginx-cache:/var/cache/nginx                                  # Cache (named volume)
-  - nginx-runtime:/etc/nginx/runtime:ro                           # DOMAIN settings, written by nginx-runtime
+  - nginx-runtime:/etc/nginx/runtime:ro                           # DOMAIN settings, written by runtime-config
 ```
 
 #### Magento Container (CLI/Deployment)
@@ -145,6 +147,7 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var      # Read-write runtime
   - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media  # Read-write media
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases          # Read-write releases
+  - php-runtime:/etc/php/runtime:ro                               # PHP_RUNTIME_INI, written by runtime-config
 ```
 
 #### Cron Container
@@ -154,6 +157,13 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var      # Read-write runtime
   - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media  # Read-write media
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases          # Read-write releases
+  - php-runtime:/etc/php/runtime:ro                               # PHP_RUNTIME_INI, written by runtime-config
+```
+
+#### Varnish Container
+```yaml
+volumes:
+  - varnish-runtime:/etc/varnish/runtime:ro                       # custom.vcl and secret, written by runtime-config
 ```
 
 #### ImgProxy Container

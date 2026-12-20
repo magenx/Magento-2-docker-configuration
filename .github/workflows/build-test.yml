@@ -104,7 +104,7 @@ jobs:
           docker buildx bake -f docker-compose.yml --load "${targets[@]}"
           docker buildx prune -af
           for svc in "${targets[@]}"; do
-            echo "${svc} ${IMAGE_REGISTRY}/${BRAND}-${svc}:${IMAGE_TAG}"
+            echo "${svc} ${IMAGE_REGISTRY}/${IMAGE_PREFIX:-${BRAND}}-${svc}:${IMAGE_TAG}"
           done > "$RUNNER_TEMP/images.txt"
           cat "$RUNNER_TEMP/images.txt"
           df -h /

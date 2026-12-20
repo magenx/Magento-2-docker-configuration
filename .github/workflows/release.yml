@@ -145,7 +145,7 @@ jobs:
           bash scripts/image_fingerprint.sh > "$RUNNER_TEMP/fingerprints.txt"
           [ -s "$RUNNER_TEMP/fingerprints.txt" ] || { echo "::error::no images fingerprinted"; exit 1; }
           while read -r svc fingerprint; do
-            ref="${IMAGE_REGISTRY}/${BRAND}-${svc}:${fingerprint}"
+            ref="${IMAGE_REGISTRY}/${IMAGE_PREFIX:-${BRAND}}-${svc}:${fingerprint}"
             printf '  %s:\n    image: %s\n' "${svc}" "${ref}" >> "${images}"
             echo "${svc} ${ref}" >> "$RUNNER_TEMP/images.txt"
             if docker manifest inspect "${ref}" >/dev/null 2>&1; then
@@ -154,7 +154,7 @@ jobs:
               build+=("${svc}")
             fi
           done < "$RUNNER_TEMP/fingerprints.txt"
-          # services that run an image another service builds (nginx-runtime runs the nginx image) get its ref,
+          # services that run an image another service builds (runtime-config runs the nginx image) get its ref,
           # so the stack test and docker-compose.release.yml pin them to the same digest
           config=$(docker compose -f docker-compose.yml --profile '*' config --format json)
           aliases=$(jq -r '[.services | to_entries[]] as $all
@@ -193,7 +193,7 @@ jobs:
             [ -n "${label}" ] && args+=(--set "*.labels.${label}")
           done <<< "${LABELS}"
           for target in "${targets[@]}"; do
-            cache="${IMAGE_REGISTRY}/${BRAND}-${target}:buildcache"
+            cache="${IMAGE_REGISTRY}/${IMAGE_PREFIX:-${BRAND}}-${target}:buildcache"
             args+=(--set "${target}.cache-from=type=registry,ref=${cache}")
             args+=(--set "${target}.cache-to=type=registry,ref=${cache},mode=max")
           done

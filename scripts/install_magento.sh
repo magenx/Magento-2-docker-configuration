@@ -37,7 +37,7 @@ if [ "${INSTALL_MAGENTO}" == "y" ]; then
 MAGENTO_ADMIN_PASSWORD=$(head -c 500 /dev/urandom | tr -dc 'a-zA-Z0-9%&?' | fold -w 12 | head -n 1)
 # setup:install expands each ${VAR} below inside the container, from its own environment, so the
 # passwords never appear on the host command line; the admin password goes in with -e.
-# TIMEZONE is a build arg, not in the container environment: it goes in with -e too.
+# TIMEZONE is in the container environment too; -e keeps the value of this shell (.env.ENV override included).
 export MAGENTO_ADMIN_PASSWORD TIMEZONE
 docker compose run --rm -e MAGENTO_ADMIN_PASSWORD -e TIMEZONE --entrypoint /bin/sh magento -c 'exec php bin/magento setup:install \
  --base-url="https://${DOMAIN}/" \

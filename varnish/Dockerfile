@@ -6,13 +6,9 @@ ARG VARNISH_DEV_IMAGE
 FROM ${VARNISH_DEV_IMAGE} AS build
 USER root
 
-ARG TIMEZONE
-
-RUN <<EOF
-  cp /usr/share/zoneinfo/${TIMEZONE} /tmp/localtime
-  echo ${TIMEZONE} > /etc/timezone
-  cat /proc/sys/kernel/random/uuid > /etc/varnish/secret
-EOF
+# No secret and no timezone in the image: the image is the same for every customer.
+# -S /etc/varnish/runtime/secret (VARNISH_SECRET) and custom.vcl (VARNISH_CUSTOM_VCL) are written by the
+# runtime-config service at start, compose sets TZ, zoneinfo is copied into the runtime image below.
 
 # vmod_dynamic for default.vcl (import dynamic): not in the DHI varnish package, built against it here.
 # The libvmod-dynamic branch follows varnishd major.minor (9.1), VMOD_DYNAMIC_BRANCH overrides it.
@@ -23,7 +19,7 @@ RUN <<EOF
   set -eux
   apt-get update
   apt-get install -y --no-install-recommends \
-    git ca-certificates curl autoconf automake libtool make pkg-config python3 python3-docutils
+    git ca-certificates curl autoconf automake libtool make pkg-config python3 python3-docutils tzdata
   version="$(varnishd -V 2>&1 | grep -oE 'varnish-[0-9]+\.[0-9]+\.[0-9]+' | head -n1 | cut -d- -f2)"
   aclocal_dir="$(pkg-config --variable=datarootdir varnishapi)/aclocal"
   if [ ! -f "${aclocal_dir}/varnish.m4" ]; then
@@ -42,7 +38,5 @@ EOF
 FROM ${VARNISH_IMAGE}
 
 COPY --chmod=644 config/ /etc/varnish/
-COPY --chown=65532:65532 --chmod=600 --from=build /etc/varnish/secret /etc/varnish/secret
-COPY --from=build /etc/timezone  /etc/timezone
-COPY --from=build /tmp/localtime /etc/localtime
+COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=build /out/ /

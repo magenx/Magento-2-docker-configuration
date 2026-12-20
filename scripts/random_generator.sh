@@ -21,4 +21,7 @@ done
 
 echo "PROFILER=$(head -c 500 /dev/urandom | tr -dc 'a-zA-Z0-9' | fold -w 12 | head -n 1)" >> .env.secrets
 
+# varnishd -S / varnishadm secret, copied by the runtime-config service, not built into the varnish image
+echo "VARNISH_SECRET=$(head -c 500 /dev/urandom | tr -dc 'a-zA-Z0-9' | fold -w 40 | head -n 1)" >> .env.secrets
+
 chmod 600 .env.secrets
