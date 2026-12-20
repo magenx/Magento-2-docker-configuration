@@ -15,7 +15,7 @@ Fixed ports, the same on every server, inside the docker networks only unless no
 - **varnish**: `varnish:80`, published on `HOST_PRIVATE_IP:HOST_PRIVATE_PORT`; admin `varnish:6082`
 - **nginx**: `nginx:80` (shop, behind varnish), `nginx:8081` (private admin vhost, cloudflared)
 - **php-fpm**: `php:9000`, **adminer**: `adminer:9000`
-- **mariadb**: `mariadb:3306`, published on `127.0.0.1:3306`
+- **mariadb**: `mariadb:3306`, backend network only, not published on the host
 - **valkey**: `cache:6379`, `session:6379` (two containers, two host names)
 - **rabbitmq**: `rabbitmq:5672`, management `rabbitmq:15672`
 - **opensearch**: `opensearch:9200`

@@ -115,10 +115,9 @@ services:
       MARIADB_USER:
       MARIADB_PASSWORD:
       TIMEZONE:
+    # backend network only, not published on the host: php, magento, cron and adminer reach mariadb:3306
     expose:
       - "3306"
-    ports:
-      - "127.0.0.1:3306:3306"
     networks:
       - backend
     volumes:

@@ -35,7 +35,7 @@
 [ cron ]     supercronic runs bin/magento cron:run every minute
 ```
 
-- **Networks:** `frontend` (web, cache, search, queue) and `backend` (database). MariaDB is only on `backend` and published on `127.0.0.1` only.
+- **Networks:** `frontend` (web, cache, search, queue) and `backend` (database). MariaDB is only on `backend` and not published on the host.
 - **Code layout:** releases with a `current` symlink, same pattern as zero-downtime deploys:
   ```
   /opt/BRAND/
@@ -218,7 +218,7 @@ doco up -d --build nginx rabbitmq cloudflared adminer
 Admins:
 - Sign in once at the App Launcher (`https://<team>.cloudflareaccess.com`), which lists the applications each admin's policies allow, or open a tool's URL directly.
 - Add or remove: edit the Access group (or the emails in the policies), or the group in the login provider. Ongoing sessions: My Team > Users > Revoke.
-- Magento admin: `https://<private hostname>/<ADMIN_PATH>/` (`/` answers 404). RabbitMQ: `https://<private hostname>/rabbitmq/`, Adminer: `/mariadb/`. MariaDB from a desktop client: SSH tunnel to the published `127.0.0.1:3306`: `ssh -L 3306:127.0.0.1:3306 user@server`.
+- Magento admin: `https://<private hostname>/<ADMIN_PATH>/` (`/` answers 404). RabbitMQ: `https://<private hostname>/rabbitmq/`, Adminer: `/mariadb/`. MariaDB is not published on the host: use Adminer, or the client in its container: `. .env.secrets && doco exec -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb mariadb -uroot`.
 - If admin pages fail on blocked XHR requests, check Security > Events for challenges on the private hostname and add a WAF skip rule for it.
 
 > [!WARNING]
