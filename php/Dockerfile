@@ -52,7 +52,7 @@ FROM ${PHP_DEV_IMAGE} AS build
 
 ARG PHP_EXTENSION
 # Platform images: extensions built into every image but loaded only where a customer enables them
-# (extension=NAME in PHP_RUNTIME_INI of .env, read at start through conf.d/zzz-runtime.ini)
+# (extension=NAME in custom/php.ini, read at start through conf.d/zzz-runtime.ini)
 ARG PHP_EXTENSION_OPTIONAL
 # extra apt -dev packages the optional extensions need to compile, runtime libraries are collected below
 ARG PHP_BUILD_PACKAGES
@@ -193,9 +193,9 @@ RUN <<EOF
 EOF
 
 # Shared across all targets: per customer php settings, read at start
-# MAGENTO_ROOT_PATH, TIMEZONE and PHP_RUNTIME_INI are not built in: compose passes them at start.
+# MAGENTO_ROOT_PATH, TIMEZONE and the customer's php settings are not built in: compose passes them at start.
 # zzz-runtime.ini is loaded last, after zz_override.ini and zz-cli-override.ini, so its values win.
-# It points into the php-runtime volume (written by the runtime-config service): php skips it when it is missing.
+# It points at the customer's custom/php.ini (bind mount): php skips it when it is missing.
 RUN <<EOF
   set -e
   ln -s /etc/php/runtime/runtime.ini ${PHP_INI_DIR}/conf.d/zzz-runtime.ini

@@ -48,7 +48,8 @@ ACL: u:UID:rwX,g:UID:rwX,o::-
 ### 6. **Container Security Hardening**
 - **ulimits**: Increased file descriptors (65536) and memlock (-1)
 - **capabilities**: all dropped (`cap_drop: ALL`), `no-new-privileges:true`
-- **read-only root filesystem**: `read_only: true` on all containers, writable paths are volumes or tmpfs only. The one exception is the one-shot `runtime-config` (no network, exits after `nginx -v`): compose copies the per-customer and per-environment settings (`DOMAIN`, `PHP_RUNTIME_INI`, `VARNISH_CUSTOM_VCL`) and the varnish secret (`VARNISH_SECRET`, owner `DHI_STACK_UID`, mode 0400) into its volumes, which compose cannot do in a read-only container; nginx, php, magento, cron and varnish mount those volumes read-only
+- **read-only root filesystem**: `read_only: true` on all containers, writable paths are volumes or tmpfs only. The one exception is the one-shot `runtime-config` (no network, exits after `nginx -v`): compose copies the per-customer and per-environment nginx settings (`DOMAIN`) and the varnish secret (`VARNISH_SECRET`, owner `DHI_STACK_UID`, mode 0400) into its volumes, which compose cannot do in a read-only container; nginx and varnish mount those volumes read-only
+- **customer files**: `custom/php.ini` and `custom/varnish.vcl` are read-only bind mounts into php, magento, cron and varnish, readable through an ACL for host UID `165532` only (`scripts/customer_files.sh`)
 - **no secrets in images**: every password, key and the varnish secret come from `.env.secrets` at start, an image pulled by anyone holds none
 - **pids_limit**: `CONTAINER_PIDS_LIMIT` (default 1024) processes per container
 - **read-only mounts**: Application code mounted read-only for nginx and php-fpm
@@ -125,7 +126,7 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var      # Read-write runtime
   - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media  # Read-write media
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases          # Read-write releases
-  - php-runtime:/etc/php/runtime:ro                               # PHP_RUNTIME_INI, written by runtime-config
+  - ./custom/php.ini:/etc/php/runtime/runtime.ini:ro               # customer php settings, conf.d/zzz-runtime.ini
 ```
 
 #### Nginx Container
@@ -147,7 +148,7 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var      # Read-write runtime
   - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media  # Read-write media
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases          # Read-write releases
-  - php-runtime:/etc/php/runtime:ro                               # PHP_RUNTIME_INI, written by runtime-config
+  - ./custom/php.ini:/etc/php/runtime/runtime.ini:ro               # customer php settings, conf.d/zzz-runtime.ini
 ```
 
 #### Cron Container
@@ -157,13 +158,14 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var      # Read-write runtime
   - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media  # Read-write media
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases          # Read-write releases
-  - php-runtime:/etc/php/runtime:ro                               # PHP_RUNTIME_INI, written by runtime-config
+  - ./custom/php.ini:/etc/php/runtime/runtime.ini:ro               # customer php settings, conf.d/zzz-runtime.ini
 ```
 
 #### Varnish Container
 ```yaml
 volumes:
-  - varnish-runtime:/etc/varnish/runtime:ro                       # custom.vcl and secret, written by runtime-config
+  - varnish-runtime:/etc/varnish/runtime:ro                       # secret, written by runtime-config
+  - ./custom/varnish.vcl:/etc/varnish/custom.vcl:ro                # customer VCL, included by default.vcl
 ```
 
 #### ImgProxy Container
@@ -220,7 +222,7 @@ volumes:
 
 ### Security Tokens
 - Auto-generated during setup via `scripts/random_generator.sh`
-- Stored in `.env.secrets` file, loaded with `COMPOSE_ENV_FILES=.env,.env.secrets`
+- Stored in `.env.secrets` file, loaded with `COMPOSE_ENV_FILES=.env,.env.customer,.env.secrets`
 - Includes: Redis, RabbitMQ, MariaDB passwords
 - Admin path randomized; RabbitMQ and Adminer only on the private admin hostname behind Cloudflare Access
 

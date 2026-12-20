@@ -16,6 +16,9 @@ set -a
 . ./.env
 # shellcheck source=/dev/null
 . ./.env.secrets
+# images are built from the master .env only: a platform .env has no DOMAIN, which is no build input,
+# compose only needs a value to resolve the file
+[ -n "${DOMAIN:-}" ] || DOMAIN="fingerprint.invalid"
 set +a
 
 # every profile: an image of a profile service (adminer) is built and released even when

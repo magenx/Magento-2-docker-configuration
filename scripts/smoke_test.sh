@@ -12,6 +12,8 @@ set -e
 
 # shellcheck source=/dev/null
 . ./.env
+# shellcheck source=/dev/null
+[ ! -f .env.customer ] || . ./.env.customer
 tmp="${RUNNER_TEMP:-$(mktemp -d)}"
 
 # the php service runs the fpm runtime image, it has php-fpm and no php cli
@@ -24,12 +26,12 @@ for svc_bin in php:php-fpm magento:php; do
 done
 docker compose run --rm --no-deps --entrypoint php magento /usr/local/bin/composer --version
 # per customer settings read at start, not built in (README "Platform images"):
-# TIMEZONE in php.ini, PHP_RUNTIME_INI loaded through conf.d/zzz-runtime.ini (php-runtime volume, runtime-config)
+# TIMEZONE in php.ini, custom/php.ini loaded through conf.d/zzz-runtime.ini (bind mount)
 tz=$(docker compose run --rm --no-deps --entrypoint php magento -r 'echo date_default_timezone_get();')
 [ "${tz}" = "${TIMEZONE}" ] || { echo "::error::magento: php timezone ${tz}, want TIMEZONE ${TIMEZONE}"; exit 1; }
 docker compose run --rm --no-deps --entrypoint php magento --ini | grep -q 'zzz-runtime.ini' \
-  || { echo "::error::magento: conf.d/zzz-runtime.ini (PHP_RUNTIME_INI) not loaded"; exit 1; }
-# varnish: secret (VARNISH_SECRET) and custom.vcl (VARNISH_CUSTOM_VCL) from the varnish-runtime volume
+  || { echo "::error::magento: conf.d/zzz-runtime.ini (custom/php.ini) not loaded"; exit 1; }
+# varnish: secret (VARNISH_SECRET, varnish-runtime volume) and custom.vcl (custom/varnish.vcl, bind mount)
 docker compose exec -T varnish varnishadm vcl.list
 docker compose exec -T nginx nginx -t
 # cloudflared is not started: no tunnel token in CI. Its binary must run with the service hardening.

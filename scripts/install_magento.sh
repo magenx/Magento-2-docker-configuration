@@ -2,11 +2,12 @@
 # Install Magento
 
 . .env
-# the environment's .env.ENV overrides .env (STACK_ENV from ~/.bashrc, see docker.sh)
+# .env.customer overrides the master .env, the environment's .env.ENV both (STACK_ENV from ~/.bashrc, see docker.sh)
+[ ! -f .env.customer ] || . .env.customer
 [ ! -f ".env.${STACK_ENV:-production}" ] || . ".env.${STACK_ENV:-production}"
 . .env.secrets
 ENV_OVERRIDE=".env.${STACK_ENV:-production}"
-export COMPOSE_ENV_FILES=".env$([ ! -f "${ENV_OVERRIDE}" ] || echo ",${ENV_OVERRIDE}"),.env.secrets"
+export COMPOSE_ENV_FILES=".env$([ ! -f .env.customer ] || echo ",.env.customer")$([ ! -f "${ENV_OVERRIDE}" ] || echo ",${ENV_OVERRIDE}"),.env.secrets"
 
 MAGENX_INSTALL_GITHUB_REPO="https://raw.githubusercontent.com/magenx/Magento-2-server-installation/master"
 
@@ -37,7 +38,7 @@ if [ "${INSTALL_MAGENTO}" == "y" ]; then
 MAGENTO_ADMIN_PASSWORD=$(head -c 500 /dev/urandom | tr -dc 'a-zA-Z0-9%&?' | fold -w 12 | head -n 1)
 # setup:install expands each ${VAR} below inside the container, from its own environment, so the
 # passwords never appear on the host command line; the admin password goes in with -e.
-# TIMEZONE is in the container environment too; -e keeps the value of this shell (.env.ENV override included).
+# TIMEZONE is in the container environment too; -e keeps the value of this shell (.env.customer and .env.ENV included).
 export MAGENTO_ADMIN_PASSWORD TIMEZONE
 docker compose run --rm -e MAGENTO_ADMIN_PASSWORD -e TIMEZONE --entrypoint /bin/sh magento -c 'exec php bin/magento setup:install \
  --base-url="https://${DOMAIN}/" \

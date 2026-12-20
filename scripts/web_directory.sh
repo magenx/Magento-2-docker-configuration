@@ -1,7 +1,8 @@
 #!/bin/bash
 
 . .env
-# the environment's .env.ENV overrides .env (STACK_ENV from ~/.bashrc, see docker.sh)
+# .env.customer overrides the master .env, the environment's .env.ENV both (STACK_ENV from ~/.bashrc, see docker.sh)
+[ ! -f .env.customer ] || . .env.customer
 [ ! -f ".env.${STACK_ENV:-production}" ] || . ".env.${STACK_ENV:-production}"
 
 MAGENTO_UID="1${DHI_STACK_UID}"

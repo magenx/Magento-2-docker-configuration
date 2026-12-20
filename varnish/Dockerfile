@@ -7,8 +7,9 @@ FROM ${VARNISH_DEV_IMAGE} AS build
 USER root
 
 # No secret and no timezone in the image: the image is the same for every customer.
-# -S /etc/varnish/runtime/secret (VARNISH_SECRET) and custom.vcl (VARNISH_CUSTOM_VCL) are written by the
-# runtime-config service at start, compose sets TZ, zoneinfo is copied into the runtime image below.
+# -S /etc/varnish/runtime/secret (VARNISH_SECRET) is written by the runtime-config service at start,
+# /etc/varnish/custom.vcl is the customer's custom/varnish.vcl (bind mount), compose sets TZ,
+# zoneinfo is copied into the runtime image below.
 
 # vmod_dynamic for default.vcl (import dynamic): not in the DHI varnish package, built against it here.
 # The libvmod-dynamic branch follows varnishd major.minor (9.1), VMOD_DYNAMIC_BRANCH overrides it.

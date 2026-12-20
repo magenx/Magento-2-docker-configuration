@@ -143,15 +143,18 @@ echo ""
 echo "Clone docker compose configuration"
 git clone https://github.com/magenx/Magento-2-docker-configuration.git .
 
-# a per-customer repository commits .env with the shop settings, only create it when missing
+# the master .env (images are built from it) is committed in a platform or per-customer repository,
+# only create it when missing
 [ -f .env ] || mv .env.template .env
 mv .env.secrets.template .env.secrets
+# customer settings: .env.customer, custom/php.ini, custom/varnish.vcl (missing ones from their templates)
+bash scripts/customer_files.sh
 
-# .env.ENV overrides .env for this environment (production has none by default)
-ENV_FILES=".env"
+# .env.customer overrides .env for this customer, .env.ENV both for this environment (production has none by default)
+ENV_FILES=".env .env.customer"
 ENV_OVERRIDE=".env.${STACK_ENV}"
 if [ -f "${ENV_OVERRIDE}" ]; then
-  ENV_FILES=".env ${ENV_OVERRIDE}"
+  ENV_FILES=".env .env.customer ${ENV_OVERRIDE}"
 elif [ "${STACK_ENV}" != "production" ]; then
   if [ -n "${NONINTERACTIVE}" ]; then
     YELLOWTXT "--env ${STACK_ENV} needs a committed ${ENV_OVERRIDE}: without it the server would run with the production settings of .env"
@@ -168,6 +171,9 @@ export STACK_ENV COMPOSE_ENV_FILES
 
 # shellcheck disable=SC2086 # ENV_FILES is a list of file names
 [ -n "${NONINTERACTIVE}" ] || vim ${ENV_FILES} .env.secrets
+
+# .env.customer and .env.ENV may only change values read at start, not the ones built into the images
+bash scripts/check_env_overrides.sh || { YELLOWTXT "fix the files above, then run: bash scripts/check_env_overrides.sh"; exit 1; }
 
 echo ""
 echo "Generating random passwords and paths"

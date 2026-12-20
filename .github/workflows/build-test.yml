@@ -30,7 +30,7 @@ jobs:
     runs-on: ${{ vars.BUILD_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 120
     env:
-      COMPOSE_ENV_FILES: .env,.env.secrets
+      COMPOSE_ENV_FILES: .env,.env.customer,.env.secrets
       COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,6 +57,7 @@ jobs:
           grep -E '^(BRAND|DOMAIN|IMAGE_REGISTRY|IMAGE_TAG)=' .env
           cp .env.secrets.template .env.secrets
           bash scripts/random_generator.sh
+          bash scripts/customer_files.sh
 
       - name: Install syft and trivy
         run: |
@@ -94,6 +95,7 @@ jobs:
         run: |
           set -a
           . ./.env
+          . ./.env.customer
           . ./.env.secrets
           set +a
           # the services the release builds (every profile, adminer included)
@@ -104,7 +106,7 @@ jobs:
           docker buildx bake -f docker-compose.yml --load "${targets[@]}"
           docker buildx prune -af
           for svc in "${targets[@]}"; do
-            echo "${svc} ${IMAGE_REGISTRY}/${IMAGE_PREFIX:-${BRAND}}-${svc}:${IMAGE_TAG}"
+            echo "${svc} ${IMAGE_REGISTRY}/${BRAND}-${svc}:${IMAGE_TAG}"
           done > "$RUNNER_TEMP/images.txt"
           cat "$RUNNER_TEMP/images.txt"
           df -h /

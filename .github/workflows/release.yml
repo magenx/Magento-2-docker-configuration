@@ -65,7 +65,7 @@ jobs:
       IMAGE_TAG: ${{ needs.release-please.outputs.version }}
       TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
       BUILD_EPOCH: ${{ vars.BUILD_EPOCH || '0' }}
-      COMPOSE_ENV_FILES: .env,.env.secrets
+      COMPOSE_ENV_FILES: .env,.env.customer,.env.secrets
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,10 +87,14 @@ jobs:
 
       - name: Prepare .env.secrets
         run: |
-          test -f .env || { echo "::error::.env with the shop settings must be committed"; exit 1; }
+          test -f .env || { echo "::error::the master .env must be committed"; exit 1; }
           cp .env.secrets.template .env.secrets
           # throwaway passwords for the test run, nothing secret is built into the images
           bash scripts/random_generator.sh
+          # customer files from their templates; a platform .env has no DOMAIN, the test run gets a placeholder
+          bash scripts/customer_files.sh
+          . ./.env
+          [ -n "${DOMAIN}" ] || echo 'DOMAIN="ci.example.com"' >> .env.customer
 
       - name: Login to dhi.io
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -145,7 +149,7 @@ jobs:
           bash scripts/image_fingerprint.sh > "$RUNNER_TEMP/fingerprints.txt"
           [ -s "$RUNNER_TEMP/fingerprints.txt" ] || { echo "::error::no images fingerprinted"; exit 1; }
           while read -r svc fingerprint; do
-            ref="${IMAGE_REGISTRY}/${IMAGE_PREFIX:-${BRAND}}-${svc}:${fingerprint}"
+            ref="${IMAGE_REGISTRY}/${BRAND}-${svc}:${fingerprint}"
             printf '  %s:\n    image: %s\n' "${svc}" "${ref}" >> "${images}"
             echo "${svc} ${ref}" >> "$RUNNER_TEMP/images.txt"
             if docker manifest inspect "${ref}" >/dev/null 2>&1; then
@@ -184,6 +188,7 @@ jobs:
           registry="${IMAGE_REGISTRY}"
           set -a
           . ./.env
+          . ./.env.customer
           . ./.env.secrets
           set +a
           IMAGE_REGISTRY="${registry}"
@@ -193,7 +198,7 @@ jobs:
             [ -n "${label}" ] && args+=(--set "*.labels.${label}")
           done <<< "${LABELS}"
           for target in "${targets[@]}"; do
-            cache="${IMAGE_REGISTRY}/${IMAGE_PREFIX:-${BRAND}}-${target}:buildcache"
+            cache="${IMAGE_REGISTRY}/${BRAND}-${target}:buildcache"
             args+=(--set "${target}.cache-from=type=registry,ref=${cache}")
             args+=(--set "${target}.cache-to=type=registry,ref=${cache},mode=max")
           done

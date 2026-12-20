@@ -1,2 +1,4 @@
 .env.secrets
 docker-compose.release.yml
+.env.customer
+/custom/

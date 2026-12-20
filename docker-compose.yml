@@ -65,6 +65,30 @@ x-hardening: &hardening
   pids_limit: ${CONTAINER_PIDS_LIMIT:-1024}
 
 # -----------------------------------------------------------------------------------------------------------------------
+#  Customer files (README "Platform images"), read-only bind mounts, never built into an image.
+#  custom/ is created by scripts/customer_files.sh with an ACL that lets the container user (1${DHI_STACK_UID} on
+#  the host, userns-remap) read it. A missing file stops the container: no empty directory is created in its place.
+#  Compose does not see a changed file: docker compose restart php cron varnish
+# -----------------------------------------------------------------------------------------------------------------------
+x-custom-php-ini: &custom_php_ini
+  # loaded last by php, magento and cron through conf.d/zzz-runtime.ini: extension=NAME, ini values that win
+  type: bind
+  source: ./custom/php.ini
+  target: /etc/php/runtime/runtime.ini
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-custom-varnish-vcl: &custom_varnish_vcl
+  # included by varnish/config/default.vcl before its own subroutines
+  type: bind
+  source: ./custom/varnish.vcl
+  target: /etc/varnish/custom.vcl
+  read_only: true
+  bind:
+    create_host_path: false
+
+# -----------------------------------------------------------------------------------------------------------------------
 #  Services configuration parameters
 # -----------------------------------------------------------------------------------------------------------------------
 services:
@@ -75,7 +99,7 @@ services:
   mariadb:
     container_name: mariadb
     hostname: mariadb
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-mariadb:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-mariadb:${IMAGE_TAG:?}
     build:
       context: ./mariadb
       labels:
@@ -114,7 +138,7 @@ services:
   opensearch:
     container_name: opensearch
     hostname: opensearch
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-opensearch:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-opensearch:${IMAGE_TAG:?}
     build:
       context: ./opensearch
       labels:
@@ -164,7 +188,7 @@ services:
   cache:
     container_name: cache
     hostname: cache
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-cache:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-cache:${IMAGE_TAG:?}
     build: &valkey_build
       context: ./valkey
       target: cache
@@ -203,7 +227,7 @@ services:
   session:
     container_name: session
     hostname: session
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-session:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-session:${IMAGE_TAG:?}
     build:
       <<: *valkey_build
       target: session
@@ -238,7 +262,7 @@ services:
   rabbitmq:
     container_name: rabbitmq
     hostname: rabbitmq
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-rabbitmq:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-rabbitmq:${IMAGE_TAG:?}
     build:
       context: ./rabbitmq
       labels:
@@ -277,7 +301,7 @@ services:
   varnish:
     container_name: varnish
     hostname: varnish
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-varnish:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-varnish:${IMAGE_TAG:?}
     build:
       context: ./varnish
       labels:
@@ -301,17 +325,15 @@ services:
         condition: service_started
       runtime-config:
         condition: service_completed_successfully
-    # a changed VARNISH_CUSTOM_VCL recreates runtime-config (new config) and, through this label, varnish.
-    # A new VARNISH_SECRET needs: docker compose up -d --force-recreate runtime-config varnish
-    labels:
-      com.magenx.varnish.custom_vcl: "${VARNISH_CUSTOM_VCL:-}"
+    # a new VARNISH_SECRET needs: docker compose up -d --force-recreate runtime-config varnish
     ports:
       - "${HOST_PRIVATE_IP}:${HOST_PRIVATE_PORT}:${VARNISH_PORT}"
     networks:
       - frontend
     volumes:
-      # custom.vcl (VARNISH_CUSTOM_VCL) and secret (VARNISH_SECRET), written by runtime-config
+      # secret (VARNISH_SECRET), written by runtime-config
       - varnish-runtime:/etc/varnish/runtime:ro
+      - *custom_varnish_vcl
     tmpfs:
       - /var/lib/varnish/varnishd:exec,uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1770,size=256m
     command:
@@ -341,7 +363,7 @@ services:
   php:
     container_name: php
     hostname: php
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-php:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-php:${IMAGE_TAG:?}
     build:
       context: ./php
       target: php
@@ -388,11 +410,6 @@ services:
     depends_on:
       mariadb:
         condition: service_healthy
-      runtime-config:
-        condition: service_completed_successfully
-    # a changed PHP_RUNTIME_INI recreates runtime-config (new config) and, through this label, php
-    labels:
-      com.magenx.php.runtime_ini: "${PHP_RUNTIME_INI:-}"
     expose:
       - "${PHP_FPM_PORT}"
     networks:
@@ -403,8 +420,7 @@ services:
       - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro
       - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var
       - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media
-      # PHP_RUNTIME_INI, written by runtime-config, loaded through conf.d/zzz-runtime.ini
-      - php-runtime:/etc/php/runtime:ro
+      - *custom_php_ini
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     entrypoint: ["php-fpm", "-F"]
     restart: unless-stopped
@@ -420,7 +436,7 @@ services:
 # -----------------------------------------------------------------------------------------------------------------------    
   magento:
     container_name: magento
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-magento:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-magento:${IMAGE_TAG:?}
     build:
       context: ./php
       target: magento
@@ -437,16 +453,13 @@ services:
       COMPOSER_MEMORY_LIMIT:
       COMPOSER_AUTH:
       COMPOSER_HOME: /tmp/composer
-    depends_on:
-      runtime-config:
-        condition: service_completed_successfully
     volumes:
       - ${MAGENTO_ROOT_PATH}/public:${MAGENTO_ROOT_PATH}/public
       - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var
       - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media
       - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases
-      # same php settings as php-fpm: composer and setup:di:compile see the extensions of PHP_RUNTIME_INI
-      - php-runtime:/etc/php/runtime:ro
+      # same php settings as php-fpm: composer and setup:di:compile see the extensions of custom/php.ini
+      - *custom_php_ini
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     networks:
       - backend
@@ -458,21 +471,20 @@ services:
 
 # -----------------------------------------------------------------------------------------------------------------------
 #  Settings that differ per customer or environment, or are secrets: compose copies the configs and secrets (rendered
-#  from .env, the .env.ENV override and .env.secrets) into the nginx-runtime, php-runtime and varnish-runtime volumes
+#  from .env, .env.customer, the .env.ENV override and .env.secrets) into the nginx-runtime and varnish-runtime volumes
 #  and the container exits. Compose cannot copy configs into a read_only container, so this one-shot is not read_only;
-#  nginx, php, magento, cron and varnish mount the volumes read-only. Same image as nginx, pinned with it in
+#  nginx and varnish mount the volumes read-only. Same image as nginx, pinned with it in
 #  docker-compose.release.yml. The images are the same for every customer, see README "Platform images".
 # -----------------------------------------------------------------------------------------------------------------------
   runtime-config:
     container_name: runtime-config
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-nginx:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-nginx:${IMAGE_TAG:?}
     entrypoint: ["nginx"]
     command: ["-v"]
     network_mode: none
     restart: "no"
     volumes:
       - nginx-runtime:/etc/nginx/runtime
-      - php-runtime:/etc/runtime/php
       - varnish-runtime:/etc/runtime/varnish
     secrets:
       # varnishd -S / varnishadm, readable by the varnish user only
@@ -482,12 +494,6 @@ services:
         gid: "${DHI_STACK_UID}"
         mode: 0400
     configs:
-      # PHP_RUNTIME_INI: php.ini lines of this customer, loaded by php, magento and cron (conf.d/zzz-runtime.ini)
-      - source: php_runtime_ini
-        target: /etc/runtime/php/runtime.ini
-      # VARNISH_CUSTOM_VCL: VCL of this customer, included by varnish/config/default.vcl before its own subroutines
-      - source: varnish_custom_vcl
-        target: /etc/runtime/varnish/custom.vcl
       - source: nginx_server_name
         target: /etc/nginx/runtime/server_name.conf
       - source: nginx_shop_domain
@@ -513,7 +519,7 @@ services:
   nginx:
     container_name: nginx
     hostname: nginx
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-nginx:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-nginx:${IMAGE_TAG:?}
     build:
       context: ./nginx
       labels:
@@ -570,7 +576,7 @@ services:
 # ----------------------------------------------------------------------------------------------------------------------- 
   cron:
     container_name: cron
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-cron:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-cron:${IMAGE_TAG:?}
     build:
       context: ./php
       target: cron
@@ -589,10 +595,6 @@ services:
     depends_on:
       mariadb:
         condition: service_healthy
-      runtime-config:
-        condition: service_completed_successfully
-    labels:
-      com.magenx.php.runtime_ini: "${PHP_RUNTIME_INI:-}"
     networks:
       - frontend
       - backend
@@ -601,7 +603,7 @@ services:
       - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro
       - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var
       - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media
-      - php-runtime:/etc/php/runtime:ro
+      - *custom_php_ini
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     entrypoint: ["/usr/local/bin/supercronic"]
     command: ["/etc/crontab"]
@@ -668,7 +670,7 @@ services:
   cloudflared:
     container_name: cloudflared
     hostname: cloudflared
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-cloudflared:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-cloudflared:${IMAGE_TAG:?}
     build:
       context: ./cloudflared
       labels:
@@ -702,7 +704,7 @@ services:
   adminer:
     container_name: adminer
     hostname: adminer
-    image: ${IMAGE_REGISTRY:?}/${IMAGE_PREFIX:-${BRAND:?}}-adminer:${IMAGE_TAG:?}
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-adminer:${IMAGE_TAG:?}
     build:
       context: ./php
       target: adminer
@@ -757,7 +759,6 @@ volumes:
   nginx-cache:
   nginx-logs:
   nginx-runtime:
-  php-runtime:
   varnish-runtime:
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -795,20 +796,6 @@ configs:
   nginx_profiler_db:
     content: |
       "${PROFILER:?}" "true";
-
-# -----------------------------------------------------------------------------------------------------------------------
-#   Per customer php settings and VCL, copied by runtime-config into the php-runtime and varnish-runtime volumes.
-#   PHP_RUNTIME_INI and VARNISH_CUSTOM_VCL are multi-line values in .env, in single quotes: compose takes them as they
-#   are, no $ interpolation. Empty by default: the platform images run unchanged.
-# -----------------------------------------------------------------------------------------------------------------------
-  php_runtime_ini:
-    content: |
-      ; PHP_RUNTIME_INI of .env, rendered by compose at up
-      ${PHP_RUNTIME_INI:-}
-  varnish_custom_vcl:
-    content: |
-      # VARNISH_CUSTOM_VCL of .env, rendered by compose at up
-      ${VARNISH_CUSTOM_VCL:-}
 
 # -----------------------------------------------------------------------------------------------------------------------
 #   Secrets copied by runtime-config, from .env.secrets. Not built into any image.
