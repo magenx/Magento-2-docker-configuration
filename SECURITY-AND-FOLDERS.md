@@ -9,16 +9,17 @@
 - Configured in `/etc/docker/daemon.json`
 
 ### 2. **Container User Isolation**
-Each service runs as a non-root user with specific UID:
-- **PHP/Magento**: UID 1001 (`php-magenx`)
-- **Nginx**: UID 8080
-- **MariaDB**: UID 3306
-- **Redis Cache**: UID 6380
-- **Redis Session**: UID 6379
-- **RabbitMQ**: UID 5672
-- **OpenSearch**: UID 9200
-- **Varnish**: UID 6082
-- **ImgProxy**: UID 4593
+The hardened images run as the non-root user `65532` (`DHI_STACK_UID`), host UID `165532` through userns-remap.
+
+Fixed ports, the same on every server, inside the docker networks only unless noted (not settings in `.env`):
+- **varnish**: `varnish:80`, published on `HOST_PRIVATE_IP:HOST_PRIVATE_PORT`; admin `varnish:6082`
+- **nginx**: `nginx:80` (shop, behind varnish), `nginx:8081` (private admin vhost, cloudflared)
+- **php-fpm**: `php:9000`, **adminer**: `adminer:9000`
+- **mariadb**: `mariadb:3306`, published on `127.0.0.1:3306`
+- **valkey**: `cache:6379`, `session:6379` (two containers, two host names)
+- **rabbitmq**: `rabbitmq:5672`, management `rabbitmq:15672`
+- **opensearch**: `opensearch:9200`
+- **imgproxy**: `imgproxy:4593`
 
 ### 3. **Network Segmentation**
 Two isolated Docker networks:

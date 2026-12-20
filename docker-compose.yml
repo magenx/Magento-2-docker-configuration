@@ -116,9 +116,9 @@ services:
       MARIADB_PASSWORD:
       TIMEZONE:
     expose:
-      - "${MARIADB_PORT}"
+      - "3306"
     ports:
-      - "127.0.0.1:${MARIADB_PORT}:${MARIADB_PORT}"
+      - "127.0.0.1:3306:3306"
     networks:
       - backend
     volumes:
@@ -163,7 +163,7 @@ services:
       # remove once the image ships Temurin 21.0.13.1+2 or later
       - OPENSEARCH_JAVA_OPTS=${OPENSEARCH_XMS} ${OPENSEARCH_XMX} -XX:-UseBASE64Intrinsics
     expose:
-      - "${OPENSEARCH_PORT}"
+      - "9200"
     # backend only: php, magento, cron (and adminer). No security plugin, so whatever reaches it has full
     # access; never on frontend (varnish, nginx, imgproxy, cloudflared)
     networks:
@@ -176,7 +176,7 @@ services:
     healthcheck:
       # no curl in the minimal dhi runtime image needed, bash only: plain HTTP over /dev/tcp,
       # 200 when the cluster is yellow or green, 408 while it is not
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/$$0 && printf 'GET /_cluster/health?wait_for_status=yellow&timeout=5s HTTP/1.0\\r\\n\\r\\n' >&3 && read -r -t 8 proto status _ <&3 && [[ $$status == 200 ]]", "${OPENSEARCH_PORT}"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/$$0 && printf 'GET /_cluster/health?wait_for_status=yellow&timeout=5s HTTP/1.0\\r\\n\\r\\n' >&3 && read -r -t 8 proto status _ <&3 && [[ $$status == 200 ]]", "9200"]
       <<: *healthcheck_default
     tmpfs:
       - /tmp:exec,uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1770
@@ -201,13 +201,14 @@ services:
       - --bind
       - cache
       - --port
-      - "${VALKEY_CACHE_PORT}"
+      - "6379"
       - --maxmemory
       - "${VALKEY_CACHE_SIZE}"
       - --requirepass
       - "${VALKEY_PASSWORD:?missing, load .env.secrets}"
     expose:
-      - "${VALKEY_CACHE_PORT}"
+      # 6379 like session: separate containers and host names, cache:6379 and session:6379
+      - "6379"
     networks:
       - frontend
     volumes:
@@ -215,7 +216,7 @@ services:
     restart: unless-stopped
     mem_limit: ${VALKEY_CACHE_SIZE}
     healthcheck:
-      test: ["CMD", "valkey-cli", "-h", "cache", "-p", "${VALKEY_CACHE_PORT}", "-a", "${VALKEY_PASSWORD:?missing, load .env.secrets}", "ping"]
+      test: ["CMD", "valkey-cli", "-h", "cache", "-p", "6379", "-a", "${VALKEY_PASSWORD:?missing, load .env.secrets}", "ping"]
       <<: *healthcheck_default
     tmpfs:
       - /tmp:uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1770
@@ -236,13 +237,13 @@ services:
       - --bind
       - session
       - --port
-      - "${VALKEY_SESSION_PORT}"
+      - "6379"
       - --maxmemory
       - "${VALKEY_SESSION_SIZE}"
       - --requirepass
       - "${VALKEY_PASSWORD:?missing, load .env.secrets}"
     expose:
-      - "${VALKEY_SESSION_PORT}"
+      - "6379"
     networks:
       - frontend
     volumes:
@@ -250,7 +251,7 @@ services:
     restart: unless-stopped
     mem_limit: ${VALKEY_SESSION_SIZE}
     healthcheck:
-      test: ["CMD", "valkey-cli", "-h", "session", "-p", "${VALKEY_SESSION_PORT}", "-a", "${VALKEY_PASSWORD:?missing, load .env.secrets}", "ping"]
+      test: ["CMD", "valkey-cli", "-h", "session", "-p", "6379", "-a", "${VALKEY_PASSWORD:?missing, load .env.secrets}", "ping"]
       <<: *healthcheck_default
     tmpfs:
       - /tmp:uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1770
@@ -279,8 +280,8 @@ services:
       # management.path_prefix in a rabbitmq.conf would not be applied.
       RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: '-rabbitmq_management path_prefix "/rabbitmq"'
     expose:
-      - "${RABBITMQ_PORT}"
-      - "${RABBITMQ_MANAGE_PORT}"
+      - "5672"
+      - "15672"
     networks:
       - frontend
     volumes:
@@ -327,7 +328,8 @@ services:
         condition: service_completed_successfully
     # a new VARNISH_SECRET needs: docker compose up -d --force-recreate runtime-config varnish
     ports:
-      - "${HOST_PRIVATE_IP}:${HOST_PRIVATE_PORT}:${VARNISH_PORT}"
+      # varnishd -a varnish:80
+      - "${HOST_PRIVATE_IP}:${HOST_PRIVATE_PORT}:80"
     networks:
       - frontend
     volumes:
@@ -548,7 +550,9 @@ services:
       # log timestamps, zoneinfo is in the image; nginx keeps TZ when it clears the environment
       TZ: ${TIMEZONE:?}
     expose:
-      - "${NGINX_PORT}"
+      # shop (listen nginx:80, behind varnish) and private admin vhost (listen nginx:8081, cloudflared)
+      - "80"
+      - "8081"
     networks:
       - frontend 
     volumes:
@@ -631,7 +635,8 @@ services:
       IMGPROXY_AUTO_AVIF:
       IMGPROXY_QUALITY:
       IMGPROXY_FORMAT_QUALITY:
-      IMGPROXY_BIND:
+      # nginx upstream imgproxy:4593 (http.d/upstreams.conf)
+      IMGPROXY_BIND: ":4593"
       IMGPROXY_USE_ETAG:
       IMGPROXY_CONCURRENCY:
       IMGPROXY_TIMEOUT:
@@ -645,7 +650,7 @@ services:
     volumes:
       - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media:ro
     expose:
-      - "${IMGPROXY_PORT}"
+      - "4593"
     networks:
       - frontend
     working_dir: "${MAGENTO_ROOT_PATH}/shared/pub/media"

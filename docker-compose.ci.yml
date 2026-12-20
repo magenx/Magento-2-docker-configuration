@@ -26,7 +26,7 @@ services:
   varnish:
     <<: *ci_logging
     ports: !override
-      - "127.0.0.1:8080:${VARNISH_PORT}"
+      - "127.0.0.1:8080:80"
   php:
     <<: *ci_logging
   magento:

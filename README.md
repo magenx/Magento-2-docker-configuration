@@ -254,7 +254,7 @@ doco run --rm magento n98 --version
 doco exec -it php php -v
 doco exec -it php top
 . .env.secrets
-doco exec -it cache valkey-cli -h cache -p 6380 -a "$VALKEY_PASSWORD" info
+doco exec -it cache valkey-cli -h cache -p 6379 -a "$VALKEY_PASSWORD" info
 doco exec -it session valkey-cli -h session -p 6379 -a "$VALKEY_PASSWORD" ping
 doco exec -it nginx nginx -t
 ```
@@ -383,6 +383,12 @@ One provider builds one image set from one master `.env` and runs it for many cu
    ```
 2. Create the customer files: `bash scripts/customer_files.sh`. Every line of the new `.env.customer` is a comment, so the server keeps the settings of its `.env`. Then add `.env.customer` to `COMPOSE_ENV_FILES` in `~/.bashrc`, after `.env`.
 3. The one-shot `nginx-runtime` is now `runtime-config`. Remove the old container with `doco up -d --remove-orphans`.
+4. The valkey cache listens on `cache:6379`, no longer `6380`. Magento's `app/etc/env.php` still has the old port: set it, then flush the cache (it is volatile, nothing is lost):
+   ```
+   doco run --rm magento setup:config:set --cache-backend-redis-port=6379 -n
+   doco run --rm magento cache:flush
+   ```
+5. The port variables (`NGINX_PORT`, `VARNISH_PORT`, `MARIADB_PORT`, `VALKEY_*_PORT`, `RABBITMQ_*PORT`, `OPENSEARCH_PORT`, `IMGPROXY_PORT`, `IMGPROXY_BIND`, `PHP_FPM*`, `RESOLVER`) are gone: the ports are fixed (see [SECURITY-AND-FOLDERS.md](SECURITY-AND-FOLDERS.md)). Old lines in `.env` are ignored.
 
 <br />
 

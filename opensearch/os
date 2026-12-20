@@ -30,7 +30,7 @@ function request() {
   length=$(printf '%s' "${data}" | LC_ALL=C wc -c)
   printf '%s /%s HTTP/1.0\r\nHost: opensearch\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
     "${method}" "${path#/}" "${length}" "${data}" \
-    | docker compose exec -T opensearch bash -c "${SEND}" "${OPENSEARCH_PORT:-9200}"
+    | docker compose exec -T opensearch bash -c "${SEND}" 9200
 }
 
 function get()    { request GET "$1"; }

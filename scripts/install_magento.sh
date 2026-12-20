@@ -65,7 +65,7 @@ docker compose run --rm -e MAGENTO_ADMIN_PASSWORD -e TIMEZONE --entrypoint /bin/
  --session-save-redis-compression-lib="lz4" \
  --cache-backend="redis" \
  --cache-backend-redis-server="cache" \
- --cache-backend-redis-port="6380" \
+ --cache-backend-redis-port="6379" \
  --cache-backend-redis-db="0" \
  --cache-backend-redis-password="${VALKEY_PASSWORD}" \
  --cache-backend-redis-compress-data="1" \
