@@ -290,12 +290,13 @@ For a per-customer repository: images are built in GitHub Actions, pushed to `gh
 2. `scripts/image_fingerprint.sh` hashes the inputs of each image: build args the Dockerfile declares (incl. base image digests), target, build context files and build secret. Images are tagged `ghcr.io/<owner>/BRAND-<service>:<fingerprint>`. A tag that already exists is reused, only changed images are built, with `docker buildx bake` from `docker-compose.yml` and a registry layer cache (`:buildcache`).
 3. Scans the changed images with [Trivy](https://trivy.dev) (`scripts/scan_images.sh`, vulnerabilities only). A CRITICAL or HIGH CVE that has a fixed version fails the build, CVEs without a fix are listed in the job summary.
 4. Starts the stack with `docker-compose.ci.yml` (json-file logging, varnish and the private admin vhost on localhost), waits for all health checks, checks php extensions, composer, `nginx -t` and `cloudflared version`, then the private admin vhost: `/` answers 404, `/rabbitmq/` the RabbitMQ UI and `/mariadb/` the Adminer login page. Generates an SPDX SBOM of every image with [Syft](https://github.com/anchore/syft).
-5. Pushes the new images and tags all 12 (`adminer` included, whatever `COMPOSE_PROFILES` says) with the release version as well (`BRAND-<service>:X.Y.Z`, same digest as the fingerprint tag). Attaches `docker-compose.release.yml` with the digests of all images and `sbom.tar.gz` (one SPDX file per image) to the draft release. Unchanged images keep their digest, so the server does not recreate those containers.
-6. Publishes the release.
+5. Pushes the new images and tags all 12 (`adminer` included, whatever `COMPOSE_PROFILES` says) with the release version as well (`BRAND-<service>:X.Y.Z`, same digest as the fingerprint tag). Signs every image digest with [cosign](https://github.com/sigstore/cosign) and attaches its SBOM as a signed attestation; digests that already verify are skipped. Attaches `docker-compose.release.yml` with the digests of all images and `sbom.tar.gz` (one SPDX file per image) to the draft release. Unchanged images keep their digest, so the server does not recreate those containers.
+6. With variable `DEPUTY_OCI_REPOSITORY`: pushes and signs the stack bundle for [magenx-deputy-go](#automatic-deploys-with-magenx-deputy-go).
+7. Publishes the release, then moves the stack bundle tag (with `DEPUTY_OCI_REPOSITORY`).
 
 `.github/workflows/build-test.yml` runs on every pull request (and by hand): it builds all 12 images from `.env.template` with placeholder values (`BRAND=ci`, `DOMAIN=ci.example.com`, local image refs, generated passwords), then runs steps 3 and 4. Nothing is pushed. It needs only the `DHI_USER` / `DHI_PAT` secrets, no `.env` and no `BUILD_IMAGES`. Pull requests from forks get no secrets and are skipped.
 
-`.github/workflows/image-scan.yml` scans the images of the latest release every night for CVEs published since the release. Findings go into one open issue with label `image-cve`, which is updated and commented when they change and closed on a clean run.
+`.github/workflows/image-scan.yml` runs every night on the images of the latest release: checks the signatures and SBOM attestations and scans for CVEs published since the release. Findings go into one open issue with label `image-cve`, which is updated and commented when they change and closed on a clean run.
 
 Repository setup:
 - Commit `.env` with the shop settings. `nginx/templates` is in the repository: edit it there. Never commit `.env.secrets` unencrypted.
@@ -304,6 +305,11 @@ Repository setup:
 - Variable `BUILD_EPOCH` (optional, default `0`): bump it to rebuild all images on the next release. The fingerprint does not see unpinned downloads during the build (apt packages, n98-magerun2).
 - Secrets `DHI_USER`, `DHI_PAT`: `dhi.io` login.
 - No secret is built into the images: the release workflow generates throwaway passwords for its test run. A `BUILD_SECRETS` secret from an earlier release is no longer read and can be deleted.
+- cosign key pair, once per repository (cosign from `bash scripts/install_tools.sh cosign`):
+  ```
+  cosign generate-key-pair
+  ```
+  Commit `cosign.pub` as `cosign/cosign.pub`. Store the content of `cosign.key` as secret `COSIGN_PRIVATE_KEY` and its password as secret `COSIGN_PASSWORD`, then delete `cosign.key`. The release stops before the build without them. Signatures are not written to the public Sigstore transparency log (`cosign/signing-config.json`): the key alone proves an image came from this workflow. To rotate, generate a new pair, replace both; the next release re-signs all images.
 - Settings > Actions > General: allow GitHub Actions to create pull requests (release-please).
 - Settings > General > Releases: enable release immutability, so a published release and its lock file cannot change.
 
@@ -328,20 +334,74 @@ The images are built once from the master `.env` and run for every customer and 
 Deploy a release on the server (`.env` and `.env.secrets` stay on the server, `docker login ghcr.io` with a classic PAT with `read:packages`):
 ```
 gh release download vX.Y.Z -p docker-compose.release.yml --clobber
+bash scripts/verify_release.sh docker-compose.release.yml
 doco -f docker-compose.yml -f docker-compose.release.yml pull
 doco -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
 ```
 Roll back: download the lock file of the previous release and run the same commands.
+`scripts/verify_release.sh` checks every image digest against `cosign/cosign.pub` and stops with a list of the images that fail; do not pull then. `docker.sh` installs cosign, on an existing server run `bash scripts/install_tools.sh cosign` once.
 
 A CVE scan fails a release or opens the `image-cve` issue:
 - update the base image digest or the package; for unpinned apt packages bump `BUILD_EPOCH`
 - if the fix cannot be taken yet or the package is not used at runtime, add the CVE id to `.trivyignore` with the image, the reason and a review date
 
-Which images contain a library, e.g. after a new CVE: download the SBOMs of the release and search them:
+Which images contain a library, e.g. after a new CVE: download `sbom.tar.gz` from the release and search it, or read the SBOM attestation of an image:
 ```
 gh release download vX.Y.Z -p sbom.tar.gz && tar -xzf sbom.tar.gz
 jq -r '.packages[] | "\(.name) \(.versionInfo)"' php.spdx.json | grep -i openssl
+cosign verify-attestation --key cosign/cosign.pub --insecure-ignore-tlog=true --type spdxjson <image@digest> | jq -r .payload | base64 -d | jq .predicate
 ```
+
+### Automatic deploys with magenx-deputy-go
+[magenx-deputy-go](https://github.com/magenxcommerce/magenx-deputy-go) (3.0.0 or later) runs the deploy commands above for every release, from the OCI registry (ghcr.io). It follows a moving tag (watch): the release workflow moves it, and that is the deploy. There is no webhook and no deploy secret: the cosign signatures are the trust anchor.
+
+1. The `build` job packs the committed files of the release commit (`git archive`) plus `docker-compose.release.yml` into `stack_vX.Y.Z.tar.gz`. `.env.secrets`, `.env.customer` and `custom/` are never in the bundle. It pushes the bundle as the only layer of `<DEPUTY_OCI_REPOSITORY>:vX.Y.Z` (`crane append`, so the layer digest is the bundle sha256), annotated `org.opencontainers.image.version=vX.Y.Z`, and signs that manifest with the cosign key of the release workflow.
+2. After the release is published, the `publish` job moves the tag `DEPUTY_OCI_TAG` (default `production`) to the release. Deputy (watch) checks that tag every few minutes and deploys the new release. New servers deploy it at their first start (`magenx-deputy-go bootstrap`, or the watch).
+   - With variable `DEPUTY_URLS` (base URLs of the servers' deputy that the runners can reach, e.g. `http://10.1.0.4:8082`), the job asks each server to check now (`POST /check`). It waits until each server's `/status` reports the release, and fails when a server reports it as failed (`scripts/deputy_wait.sh`).
+3. Deputy downloads the bundle and checks its sha256 and signature. It verifies every image with cosign, pulls, switches `/opt/BRAND/stack/current` to `releases/vX.Y.Z` and runs `up -d --no-build --wait`. If `up` or its health check fails, it starts the previous release again.
+
+Repository setup:
+- Variable `DEPUTY_OCI_REPOSITORY`, a ghcr.io repository such as `ghcr.io/<provider>/magento-stack`. The workflow logs in with `GITHUB_TOKEN` (`packages: write`). Optional `DEPUTY_OCI_TAG` (default `production`). An existing package needs write access for this repository (package settings, Manage Actions access).
+- Optional variable `DEPUTY_URLS`: base URLs of the servers' deputy, space or comma separated, for the check and wait after the tag moved.
+- Platform images: every customer server follows the same stack tag. For a staged rollout, give a few servers another tag (`watch.stack_tag: canary`) and move it first: `crane tag <DEPUTY_OCI_REPOSITORY>:vX.Y.Z canary`.
+
+Server setup is in the deputy README, section *Docker stack deploys*. The stack part of `/etc/magenx-deputy-go/config.yaml`:
+```yaml
+oci:
+  username: <github user>                  # classic PAT with read:packages in REGISTRY_PASSWORD
+stack:
+  enabled: true
+  oci_repository: ghcr.io/<provider>/magento-stack
+  dir: /opt/BRAND/stack
+  project_name: BRAND                      # COMPOSE_PROJECT_NAME of .env: takes over the running containers
+  env_files: [.env, .env.customer, .env.secrets]   # staging: [.env, .env.customer, .env.staging, .env.secrets]
+  shared_links:                            # server files, linked into every release
+    - { source: /opt/BRAND/docker/.env.customer, target: .env.customer }
+    - { source: /opt/BRAND/docker/custom,        target: custom }
+    - { source: /opt/BRAND/docker/.env.secrets,  target: .env.secrets }
+  cosign_public_key: /etc/magenx-deputy-go/cosign.pub
+  registry_username: <github user>
+  exclude_services: [magento, cloudflared] # cloudflared: only with a tunnel token in .env.secrets
+  profiles: []                             # e.g. [adminer]: deputy does not read COMPOSE_PROFILES
+  pre_up_commands: ["bash scripts/check_env_overrides.sh"]
+  confirm_services: [mariadb, opensearch]
+```
+- `cosign/cosign.pub` copied to `stack.cosign_public_key`: deputy never takes the key from the bundle it checks.
+- Registry login for the pulls: `stack.registry_username` with the PAT in `REGISTRY_PASSWORD` in `/etc/magenx-deputy-go/env`, or `docker login ghcr.io` once. One read-only PAT per server, for a user that can read the platform packages (and the customer's code package, `deploy.oci_repository`).
+- The customer files stay in `/opt/BRAND/docker/`, created by `docker.sh` (`scripts/customer_files.sh` with the ACL for the containers). Compose resolves `./custom/php.ini` through the link, so the bind mounts work unchanged. Deputy does not fetch the customer repository: update `.env.customer` and `custom/` there, then `doco restart php cron varnish` from `/opt/BRAND/stack/current`.
+- `pre_up_commands` run in the new release before `up`: `check_env_overrides.sh` stops a release whose `.env.customer` or `.env.staging` sets a value built into the images.
+- `confirm_services: [mariadb, opensearch]`: the watch does not deploy a new image of these. The stack deploy fails with `needs confirmation`, and `GET /status` shows the release in `stack.failed_version`. Take a backup, then confirm on the server and restart the service. The restart clears the failed state: the release is now current, so nothing is deployed again.
+  ```
+  magenx-deputy-go bootstrap -skip-code -stack-tag production -confirm mariadb
+  systemctl restart magenx-deputy-go
+  ```
+- After deputy takes over, run one-off commands from the deployed release, with the lock file (`.env` has `IMAGE_TAG="local"`):
+  ```
+  cd /opt/BRAND/stack/current
+  doco -f docker-compose.yml -f docker-compose.release.yml run --rm magento cache:flush
+  ```
+  Do not run `doco up` in `/opt/BRAND/docker`: that clone is not updated, and it would start its older compose files under the same project name.
+- First deploy: `up --wait` needs every health check to pass. Install Magento first with the lock file (`export COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml`, Step 5 and Step 6), then start deputy: it takes over the running containers.
 
 ### Platform images
 One provider builds one image set from one master `.env` and runs it for many customers. No customer value is built into an image, so every customer runs the same images. Customers differ only in files read at start, which the provider never builds:
@@ -367,9 +427,10 @@ One provider builds one image set from one master `.env` and runs it for many cu
 - A missing `custom/php.ini` or `custom/varnish.vcl` stops the container (`bind source path does not exist`), and docker creates no empty directory in its place.
 - After a change to `custom/`: `doco restart php cron varnish`. Check the VCL with `doco exec varnish varnishadm vcl.list`. A compile error stops varnish, and `doco logs varnish` shows it.
 - The server pulls the platform images and needs read access to the platform packages (`docker login ghcr.io`, PAT with `read:packages`). It does not log in to `dhi.io`.
-- Deploy with the platform release's lock file:
+- Deploy with the platform release's lock file, or let [magenx-deputy-go](#automatic-deploys-with-magenx-deputy-go) follow the platform's stack tag:
   ```
   gh release download vX.Y.Z -R <provider>/<platform-repo> -p docker-compose.release.yml --clobber
+  bash scripts/verify_release.sh docker-compose.release.yml
   doco -f docker-compose.yml -f docker-compose.release.yml pull
   doco -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
   ```

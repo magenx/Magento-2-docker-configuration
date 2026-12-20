@@ -1,14 +1,20 @@
 #!/bin/bash
 # Install the supply chain tools used by the release and image-scan workflows and on the server:
+#   cosign - signs images and verifies signatures and SBOM attestations
 #   syft   - generates the SBOM (SPDX) of an image
 #   trivy  - scans images for known CVEs
 #   cachetool - PHP OPcache status and reset over FastCGI (scripts/opcache.sh), a phar for any arch, not in the default set
+#   crane  - pushes the stack bundle to an OCI registry for magenx-deputy-go (release workflow), not in the default set
 # Versions and sha256 sums are pinned here, update them together.
 # The sums are read by name ("${!sha}"), shellcheck cannot see that.
 # shellcheck disable=SC2034
-# Usage: bash scripts/install_tools.sh [syft] [trivy] [cachetool]   (default: syft trivy)
+# Usage: bash scripts/install_tools.sh [cosign] [syft] [trivy] [cachetool] [crane]   (default: cosign syft trivy)
 # Target directory: INSTALL_DIR (default /usr/local/bin), needs write access to it.
 set -euo pipefail
+
+COSIGN_VERSION=3.1.4
+COSIGN_SHA256_amd64=424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
+COSIGN_SHA256_arm64=ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2
 
 SYFT_VERSION=1.55.0
 SYFT_SHA256_amd64=bb65249542db5fedeeb4d3f9b018b75e7264dbfbbb10486f044581a92f90490d
@@ -20,6 +26,10 @@ TRIVY_SHA256_arm64=e174dff2a6dba5e3ae41f8d0537a6324405bd08132497340304c6b20e0f16
 
 CACHETOOL_VERSION=12.0.0
 CACHETOOL_SHA256=4bd3df7435a47cf1034d0d6385f4d32e1da18e08acbe3894fb10e511414dba9d
+
+CRANE_VERSION=0.22.1
+CRANE_SHA256_amd64=0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+CRANE_SHA256_arm64=898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
 
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 
@@ -38,6 +48,13 @@ fetch() {
   curl -fsSL --retry 3 -o "${file}" "${url}"
   echo "${sha256}  ${file}" | sha256sum -c --quiet - \
     || { echo "sha256 mismatch: ${url}" >&2; exit 1; }
+}
+
+install_cosign() {
+  local sha="COSIGN_SHA256_${arch}"
+  fetch "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-${arch}" \
+    "${tmp}/cosign" "${!sha}"
+  install -m 0755 "${tmp}/cosign" "${INSTALL_DIR}/cosign"
 }
 
 install_syft() {
@@ -64,10 +81,20 @@ install_cachetool() {
   install -m 0644 "${tmp}/cachetool.phar" "${INSTALL_DIR}/cachetool.phar"
 }
 
-[ "$#" -gt 0 ] || set -- syft trivy
+install_crane() {
+  local sha="CRANE_SHA256_${arch}" name
+  # release archives are named after uname -m
+  case "${arch}" in amd64) name=x86_64 ;; *) name="${arch}" ;; esac
+  fetch "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_${name}.tar.gz" \
+    "${tmp}/crane.tar.gz" "${!sha}"
+  tar -xzf "${tmp}/crane.tar.gz" -C "${tmp}" crane
+  install -m 0755 "${tmp}/crane" "${INSTALL_DIR}/crane"
+}
+
+[ "$#" -gt 0 ] || set -- cosign syft trivy
 for tool in "$@"; do
   case "${tool}" in
-    syft|trivy|cachetool) "install_${tool}"; echo "installed ${tool} in ${INSTALL_DIR}" ;;
+    cosign|syft|trivy|cachetool|crane) "install_${tool}"; echo "installed ${tool} in ${INSTALL_DIR}" ;;
     *) echo "unknown tool: ${tool}" >&2; exit 1 ;;
   esac
 done

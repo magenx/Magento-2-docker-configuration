@@ -180,8 +180,9 @@ echo "Generating random passwords and paths"
 bash scripts/random_generator.sh
 
 echo ""
-echo "cachetool for scripts/opcache.sh"
-bash scripts/install_tools.sh cachetool
+echo "Install cosign, checks release image signatures with scripts/verify_release.sh,"
+echo "and cachetool for scripts/opcache.sh"
+bash scripts/install_tools.sh cosign cachetool
 
 echo ""
 echo "Generating app web directory"

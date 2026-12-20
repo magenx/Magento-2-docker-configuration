@@ -80,6 +80,7 @@ Containers monitored with health checks:
 ### 10. **Image Security**
 - Official images used with SHA256 digest pinning
 - Images from: Docker Hub, GitHub Container Registry (ghcr.io)
+- Built, Trivy-scanned and smoke tested in GitHub Actions, pushed to ghcr.io, every digest signed with cosign with a signed SPDX SBOM attestation; the server verifies signatures before it pulls (`scripts/verify_release.sh`, or magenx-deputy-go)
 - Debian Trixie-slim base for PHP/Magento containers
 - Alpine-based images for Nginx, Redis, Varnish, RabbitMQ
 
