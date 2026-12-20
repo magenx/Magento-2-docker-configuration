@@ -147,10 +147,6 @@ services:
         OPENSEARCH_IMAGE:
         OPENSEARCH_DEV_IMAGE:
         DHI_STACK_UID:
-    develop:
-      watch:
-        - path: ./opensearch
-          action: rebuild
     environment:
       - cluster.name=${BRAND}-cluster
       - node.name=${BRAND}-node1
@@ -310,10 +306,6 @@ services:
       args:
         VARNISH_IMAGE:
         VARNISH_DEV_IMAGE:
-    develop:
-      watch:
-        - path: ./varnish
-          action: rebuild
     environment:
       DOMAIN:
       # never empty: default.vcl bypasses the cache for requests whose profiler header equals it
@@ -385,10 +377,6 @@ services:
         COMPOSER_IMAGE:
         GO_DEV_IMAGE:
         DHI_STACK_UID:
-    develop:
-      watch:
-        - path: ./php
-          action: rebuild
     environment: &php_magento_env
       # php-fpm.d/www.conf: pm.max_children (only php-fpm reads it)
       PHP_FPM_MAX_CHILDREN:
@@ -445,10 +433,6 @@ services:
         <<: *build_labels
       args:
         <<: *php_magento_args
-    develop:
-      watch:
-        - path: ./magento
-          action: rebuild
     environment:
       <<: *php_magento_env
       COMPOSER_MEMORY_LIMIT:
@@ -529,10 +513,6 @@ services:
         <<: *php_magento_args
         NGINX_IMAGE:
         NGINX_DEV_IMAGE:
-    develop:
-      watch:
-        - path: ./nginx
-          action: rebuild
     depends_on:
       mariadb:
         condition: service_healthy
@@ -588,10 +568,6 @@ services:
         <<: *php_magento_args
         SUPERCRONIC_VERSION:
         SUPERCRONIC_COMMIT:
-    develop:
-      watch:
-        - path: ./php
-          action: rebuild
     environment:
       <<: *php_magento_env
     depends_on:
