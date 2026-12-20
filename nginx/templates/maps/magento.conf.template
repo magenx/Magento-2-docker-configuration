@@ -1,6 +1,6 @@
 ## Map php-fpm pass route
 map $http_host $mage_php_route {
-    default  ${PHP_FPM};
+    default  php:9000;
 }
 
 ## MAGENTO_ROOT_PATH/CURRENT_SYMLINK, rendered by compose at start (configs in docker-compose.yml)

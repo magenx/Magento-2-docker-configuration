@@ -30,5 +30,5 @@ docker run --rm \
   -v "${CACHETOOL}:/cachetool.phar:ro" \
   "${PHP_IMAGE}" \
   /cachetool.phar "$@" \
-  --fcgi="127.0.0.1:${PHP_FPM_PORT}" \
+  --fcgi="127.0.0.1:9000" \
   --tmp-dir="${TMP_DIR}"

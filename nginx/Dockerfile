@@ -4,9 +4,6 @@ ARG NGINX_IMAGE
 ARG NGINX_DEV_IMAGE
 FROM ${NGINX_DEV_IMAGE} AS build
 
-ARG PHP_FPM
-ARG RESOLVER
-
 # Install build essential
 RUN <<EOF
   set -e
@@ -55,11 +52,10 @@ RUN <<EOF
     target_file="/etc/nginx/${relative_path%.template}";
     target_dir=$(dirname "$target_file");
     mkdir -p "$target_dir";
-    # DOMAIN, PROFILER and MAGENTO_ROOT_PATH are not rendered here: they differ per project or
+    # copied as they are, no build-time values: DOMAIN, PROFILER and MAGENTO_ROOT_PATH differ per customer or
     # environment, or are secrets; compose renders them at up (runtime/*.conf, nginx-runtime volume, runtime-config).
     # No timezone either: compose sets TZ, zoneinfo is copied into the runtime image.
-    envsubst '${PHP_FPM} ${RESOLVER}' \
-    < "$template" > "$target_file";
+    cp "$template" "$target_file";
     echo "Processed: $template -> $target_file";
   done
   

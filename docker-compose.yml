@@ -376,8 +376,6 @@ services:
         PHP_EXTENSION:
         PHP_EXTENSION_OPTIONAL:
         PHP_BUILD_PACKAGES:
-        PHP_FPM:
-        PHP_FPM_PORT:
         PIE_IMAGE:
         PIE_MODULES:
         PIE_MODULES_OPTIONAL:
@@ -411,7 +409,8 @@ services:
       mariadb:
         condition: service_healthy
     expose:
-      - "${PHP_FPM_PORT}"
+      # php-fpm listen = 9000 (php/config/fpm/www.conf), nginx fastcgi_pass php:9000 (nginx/templates/maps/magento.conf)
+      - "9000"
     networks:
       - backend
       - frontend
@@ -528,7 +527,6 @@ services:
         <<: *php_magento_args
         NGINX_IMAGE:
         NGINX_DEV_IMAGE:
-        RESOLVER:
     develop:
       watch:
         - path: ./nginx
