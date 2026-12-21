@@ -5,10 +5,11 @@
 #   trivy  - scans images for known CVEs
 #   cachetool - PHP OPcache status and reset over FastCGI (scripts/opcache.sh), a phar for any arch, not in the default set
 #   crane  - pushes the stack bundle to an OCI registry for magenx-deputy-go (release workflow), not in the default set
+#   deputy - magenx-deputy-go (docker.sh), installed as magenx-deputy-go, not in the default set
 # Versions and sha256 sums are pinned here, update them together.
-# The sums are read by name ("${!sha}"), shellcheck cannot see that.
+# The sums are read by name ("${!sha}"), shellcheck cannot see that. deputy is pinned by version only, see below.
 # shellcheck disable=SC2034
-# Usage: bash scripts/install_tools.sh [cosign] [syft] [trivy] [cachetool] [crane]   (default: cosign syft trivy)
+# Usage: bash scripts/install_tools.sh [cosign] [syft] [trivy] [cachetool] [crane] [deputy]   (default: cosign syft trivy)
 # Target directory: INSTALL_DIR (default /usr/local/bin), needs write access to it.
 set -euo pipefail
 
@@ -30,6 +31,11 @@ CACHETOOL_SHA256=4bd3df7435a47cf1034d0d6385f4d32e1da18e08acbe3894fb10e511414dba9
 CRANE_VERSION=0.22.1
 CRANE_SHA256_amd64=0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
 CRANE_SHA256_arm64=898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
+
+# the first release with the stack manifest (deputy-stack.yaml). Version only, no sha256: magenx-deputy-go releases
+# are immutable (repository setting), the assets of a published release cannot change; the install checks that
+# the binary reports this version. DEPUTY_VERSION in the environment overrides it.
+DEPUTY_VERSION="${DEPUTY_VERSION:-3.1.0}"
 
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 
@@ -91,10 +97,19 @@ install_crane() {
   install -m 0755 "${tmp}/crane" "${INSTALL_DIR}/crane"
 }
 
+install_deputy() {
+  local url="https://github.com/magenxcommerce/magenx-deputy-go/releases/download/v${DEPUTY_VERSION}/magenx-deputy-go-linux-${arch}"
+  curl -fsSL --retry 3 -o "${tmp}/magenx-deputy-go" "${url}"
+  chmod 0755 "${tmp}/magenx-deputy-go"
+  "${tmp}/magenx-deputy-go" version | grep -qxF "magenx-deputy-go v${DEPUTY_VERSION}" \
+    || { echo "deputy: ${url} does not report version ${DEPUTY_VERSION}" >&2; exit 1; }
+  install -m 0755 "${tmp}/magenx-deputy-go" "${INSTALL_DIR}/magenx-deputy-go"
+}
+
 [ "$#" -gt 0 ] || set -- cosign syft trivy
 for tool in "$@"; do
   case "${tool}" in
-    cosign|syft|trivy|cachetool|crane) "install_${tool}"; echo "installed ${tool} in ${INSTALL_DIR}" ;;
+    cosign|syft|trivy|cachetool|crane|deputy) "install_${tool}"; echo "installed ${tool} in ${INSTALL_DIR}" ;;
     *) echo "unknown tool: ${tool}" >&2; exit 1 ;;
   esac
 done

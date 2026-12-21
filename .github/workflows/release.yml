@@ -118,11 +118,9 @@ jobs:
       - name: Prepare .env.secrets
         run: |
           test -f .env || { echo "::error::the master .env must be committed"; exit 1; }
-          cp .env.secrets.template .env.secrets
-          # throwaway passwords for the test run, nothing secret is built into the images
-          bash scripts/random_generator.sh
-          # customer files from their templates; a platform .env has no DOMAIN, the test run gets a placeholder
-          bash scripts/customer_files.sh
+          # what deputy-stack.yaml gives a server: customer files from their templates and throwaway secrets,
+          # nothing secret is built into the images; a platform .env has no DOMAIN, the test run gets a placeholder
+          bash scripts/ci_stack_files.sh
           . ./.env
           [ -n "${DOMAIN}" ] || echo 'DOMAIN="ci.example.com"' >> .env.customer
 

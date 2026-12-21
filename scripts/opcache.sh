@@ -1,6 +1,6 @@
 #!/bin/bash
 # PHP OPcache of the running php-fpm with cachetool, over FastCGI on the php container network.
-# Usage, from the stack directory (/opt/BRAND/docker), as root:
+# Usage, from the deployed stack (/opt/BRAND/stack/current), as root:
 #   bash scripts/opcache.sh opcache:status
 #   bash scripts/opcache.sh opcache:reset
 # cachetool writes a temporary php file to shared/var/tmp and php-fpm runs it from the same path,
@@ -17,7 +17,7 @@ CACHETOOL="${CACHETOOL:-/usr/local/bin/cachetool.phar}"
 [ "$#" -gt 0 ] || set -- opcache:status
 
 TMP_DIR="${MAGENTO_ROOT_PATH}/shared/var/tmp"
-# host side: userns-remap maps container uid DHI_STACK_UID to host uid 1DHI_STACK_UID (same as web_directory.sh)
+# host side: userns-remap maps container uid DHI_STACK_UID to host uid 1DHI_STACK_UID (deputy-stack.yaml)
 mkdir -p "${TMP_DIR}"
 chown "1${DHI_STACK_UID}:1${DHI_STACK_UID}" "${TMP_DIR}"
 

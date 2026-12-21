@@ -66,8 +66,8 @@ x-hardening: &hardening
 
 # -----------------------------------------------------------------------------------------------------------------------
 #  Customer files (README "Platform images"), read-only bind mounts, never built into an image.
-#  custom/ is created by scripts/customer_files.sh with an ACL that lets the container user (1${DHI_STACK_UID} on
-#  the host, userns-remap) read it. A missing file stops the container: no empty directory is created in its place.
+#  custom/ is created by magenx-deputy-go from deputy-stack.yaml with an ACL that lets the container user
+#  (1${DHI_STACK_UID} on the host, userns-remap) read it. A missing file stops the container: no empty directory is created in its place.
 #  Compose does not see a changed file: docker compose restart php cron varnish
 # -----------------------------------------------------------------------------------------------------------------------
 x-custom-php-ini: &custom_php_ini
