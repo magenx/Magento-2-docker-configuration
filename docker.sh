@@ -203,11 +203,10 @@ ENV_FILES="'.env', '.env.customer'"
 [ "${STACK_ENV}" = "production" ] || ENV_FILES="${ENV_FILES}, '.env.${STACK_ENV}'"
 ENV_FILES="${ENV_FILES}, '.env.secrets'"
 COMPOSE_ENV_FILES="$(tr -d "' " <<< "${ENV_FILES}")"
-# compose of the deployed stack, with its lock file and env files: deploy commands run in the Magento release
-COMPOSE="cd ${STACK_DIR}/current && COMPOSE_PROJECT_NAME=${BRAND} COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml"
-COMPOSE="${COMPOSE} COMPOSE_ENV_FILES=${COMPOSE_ENV_FILES}"
+# docker compose of the deployed stack, with its lock file and env files (deputy compose)
+COMPOSE="${BINARY} compose -config ${CONFIG} --"
 # bin/magento of the new release in the magento CLI container
-MAGENTO="${COMPOSE} docker compose run --rm --no-deps -T -w {release_dir} magento"
+MAGENTO="${COMPOSE} run --rm --no-deps -T -w {release_dir} magento"
 
 echo "deputy: ${CONFIG}"
 cfg=$(mktemp "${CONF_DIR}/.config.XXXXXX")
@@ -245,7 +244,7 @@ deploy:
   # leader only: the database before the switch while the old release serves (setup:upgrade, or setup:install
   # on the empty database of a new shop), the caches after it
   pre_switch_commands:
-    - $(q "${COMPOSE} MAGENTO_INSTALL=${INSTALL} bash scripts/magento_db.sh {release_dir}")
+    - $(q "COMPOSE='${COMPOSE}' MAGENTO_INSTALL=${INSTALL} bash ${STACK_DIR}/current/scripts/magento_db.sh {release_dir}")
   leader_commands:
     - $(q "${MAGENTO} cache:flush")
   rollback_commands:
@@ -325,12 +324,12 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 
-echo "shell: doco alias and the compose settings of the deployed stack"
+echo "shell: doco, docker compose of the deployed stack from any folder"
 # ~/.bashrc covers non-login shells too (screen, su without -); login shells source it from ~/.bash_profile
 HOME="${HOME:-$(getent passwd root | cut -d: -f6)}"
 sed -i '/^alias doco=/d; /^export STACK_ENV=/d; /^export COMPOSE_ENV_FILES=/d; /^export COMPOSE_FILE=/d' ~/.bashrc 2>/dev/null || true
 {
-  echo "alias doco='docker compose'"
+  echo "alias doco='${BINARY} compose --'"
   echo "export STACK_ENV=${STACK_ENV}"
   echo "export COMPOSE_ENV_FILES=${COMPOSE_ENV_FILES}"
   echo "export COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml"

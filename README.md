@@ -97,7 +97,7 @@ What the script does, in order:
 4. Installs cosign, cachetool and magenx-deputy-go with `scripts/install_tools.sh` (pinned versions, sha256 checked) and the cosign public key as `/etc/magenx-deputy-go/cosign.pub`.
 5. Seeds the server files in `/opt/BRAND/stack/shared`: `--customer` files, `DOMAIN` in `.env.customer`, `TUNNEL_TOKEN` in `.env.secrets`. Existing files are kept.
 6. Until the first Magento release, `/opt/BRAND/magento/public/current` points at an empty placeholder release, so php-fpm and cron start.
-7. Writes `/etc/magenx-deputy-go/config.yaml`, `/etc/magenx-deputy-go/env` (`REGISTRY_PASSWORD`, `IS_LEADER`, mode 600) and the `magenx-deputy-go` systemd unit. Adds alias `doco='docker compose'`, `STACK_ENV`, `COMPOSE_ENV_FILES` and `COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml` to `~/.bashrc`.
+7. Writes `/etc/magenx-deputy-go/config.yaml`, `/etc/magenx-deputy-go/env` (`REGISTRY_PASSWORD`, `IS_LEADER`, mode 600) and the `magenx-deputy-go` systemd unit. Adds alias `doco='magenx-deputy-go compose --'` (docker compose of the deployed stack, from any folder), `STACK_ENV`, `COMPOSE_ENV_FILES` and `COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml` to `~/.bashrc`.
 8. `magenx-deputy-go bootstrap -skip-code` deploys the stack tag to `/opt/BRAND/stack/releases/vX.Y.Z` and links it as `/opt/BRAND/stack/current`. The bundle's `deputy-stack.yaml` creates what is missing:
    - `.env.customer` and `custom/` from their templates, `custom/` with an ACL for the container user (host UID `165532`, userns-remap);
    - `.env.secrets` with random passwords for MariaDB, Valkey and RabbitMQ, the admin path, profiler key, varnish secret, `CRYPT_KEY` and `GRAPHQL_ID_SALT`. A key that is missing or empty is generated, an existing value is never changed;
@@ -254,7 +254,7 @@ doco exec -it cache valkey-cli -h cache -p 6379 -a "$VALKEY_PASSWORD" info
 doco exec -it session valkey-cli -h session -p 6379 -a "$VALKEY_PASSWORD" ping
 doco exec -it nginx nginx -t
 ```
-- Run `doco` from the deployed stack, `/opt/BRAND/stack/current`: `~/.bashrc` sets `COMPOSE_ENV_FILES` and `COMPOSE_FILE` (with the release's lock file `docker-compose.release.yml`).
+- `doco` is `magenx-deputy-go compose --`: docker compose of the deployed stack (`/opt/BRAND/stack/current`) with its lock file and env files, from any folder. Run the commands below that read `.env.secrets` from `/opt/BRAND/stack/current`.
 - Credentials: all passwords are in `/opt/BRAND/stack/shared/.env.secrets` (`MARIADB_ROOT_PASSWORD`, `MARIADB_PASSWORD`, `VALKEY_PASSWORD`, `RABBITMQ_PASSWORD`). OpenSearch has no login.
 - Database shell:
 ```
@@ -332,8 +332,8 @@ Deploy a release on a server by hand, without deputy (`.env.customer` and `.env.
 ```
 gh release download vX.Y.Z -p docker-compose.release.yml --clobber
 bash scripts/verify_release.sh docker-compose.release.yml
-doco -f docker-compose.yml -f docker-compose.release.yml pull
-doco -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
+docker compose -f docker-compose.yml -f docker-compose.release.yml pull
+docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
 ```
 Roll back: download the lock file of the previous release and run the same commands.
 `scripts/verify_release.sh` checks every image digest against `cosign/cosign.pub` and stops with a list of the images that fail; do not pull then. `docker.sh` installs cosign, on an existing server run `bash scripts/install_tools.sh cosign` once.
@@ -350,7 +350,7 @@ cosign verify-attestation --key cosign/cosign.pub --insecure-ignore-tlog=true --
 ```
 
 ### Automatic deploys with magenx-deputy-go
-[magenx-deputy-go](https://github.com/magenxcommerce/magenx-deputy-go) (3.1.0 or later: stack manifest) runs the deploy commands above for every release, from the OCI registry (ghcr.io). It follows a moving tag (watch): the release workflow moves it, and that is the deploy. There is no webhook and no deploy secret: the cosign signatures are the trust anchor.
+[magenx-deputy-go](https://github.com/magenxcommerce/magenx-deputy-go) (3.1.0 or later: stack manifest, `compose`) runs the deploy commands above for every release, from the OCI registry (ghcr.io). It follows a moving tag (watch): the release workflow moves it, and that is the deploy. There is no webhook and no deploy secret: the cosign signatures are the trust anchor.
 
 1. The `build` job packs the committed files of the release commit (`git archive`) plus `docker-compose.release.yml` into `stack_vX.Y.Z.tar.gz`. `.env.secrets`, `.env.customer` and `custom/` are never in the bundle. It pushes the bundle as the only layer of `<DEPUTY_OCI_REPOSITORY>:vX.Y.Z` (`crane append`, so the layer digest is the bundle sha256), annotated `org.opencontainers.image.version=vX.Y.Z`, and signs that manifest with the cosign key of the release workflow.
 2. After the release is published, the `publish` job moves the tag `DEPUTY_OCI_TAG` (default `production`) to the release. Deputy (watch) checks that tag every few minutes and deploys the new release. New servers deploy it at their first start (`magenx-deputy-go bootstrap`, or the watch).
@@ -391,7 +391,7 @@ stack:
   magenx-deputy-go bootstrap -skip-code -stack-tag production -confirm mariadb
   systemctl restart magenx-deputy-go
   ```
-- Run one-off commands from the deployed release: `cd /opt/BRAND/stack/current`, then `doco run --rm magento cache:flush`. `COMPOSE_FILE` in `~/.bashrc` adds the lock file (`.env` has `IMAGE_TAG="local"`).
+- One-off commands on the deployed release: `magenx-deputy-go compose run --rm magento cache:flush` (`doco run --rm magento cache:flush`). It adds the project, the lock file (`.env` has `IMAGE_TAG="local"`), the env files and profiles of the stack deploys; the code deploy commands use it too.
 - Server installed with an older `docker.sh` (a clone in `/opt/BRAND/docker`): move `.env.customer`, `custom/` and `.env.secrets` to `/opt/BRAND/stack/shared`, then run the new `docker.sh` without `--install`. Do not run `doco up` in `/opt/BRAND/docker` afterwards: that clone is not updated, and it would start its older compose files under the same project name.
 
 ### Platform images
@@ -422,8 +422,8 @@ One provider builds one image set from one master `.env` and runs it for many cu
   ```
   gh release download vX.Y.Z -R <provider>/<platform-repo> -p docker-compose.release.yml --clobber
   bash scripts/verify_release.sh docker-compose.release.yml
-  doco -f docker-compose.yml -f docker-compose.release.yml pull
-  doco -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
+  docker compose -f docker-compose.yml -f docker-compose.release.yml pull
+  docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
   ```
 
 **A customer needs something the platform images do not have** (an extension outside the optional list, a patched module): give that customer a small overlay image `FROM ghcr.io/<provider>/magento-php:X.Y.Z` in their customer repository, and rebuild it when the platform tag changes. Do not fork the platform Dockerfiles per customer.

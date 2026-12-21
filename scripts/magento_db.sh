@@ -1,7 +1,7 @@
 #!/bin/bash
 # The Magento database step of a code deploy. magenx-deputy-go runs it before the switch (pre_switch_commands, leader
-# only) while the old release still serves, from the deployed stack, with COMPOSE_PROJECT_NAME, COMPOSE_FILE and
-# COMPOSE_ENV_FILES set by the deputy config that docker.sh writes. The release ships app/etc/env.php: the stack's
+# only) while the old release still serves. COMPOSE is docker compose of the deployed stack, set by the deputy
+# config that docker.sh writes: "magenx-deputy-go compose -config FILE --". The release ships app/etc/env.php: the stack's
 # php/config/cli/env.php, which reads the connections and keys from the container environment.
 #   - the database has tables: setup:upgrade when setup:db:status reports changes
 #   - the database is empty and MAGENTO_INSTALL=1 (docker.sh --install): setup:install, without an admin user
@@ -18,11 +18,12 @@ env_php="${release_dir}/app/etc/env.php"
 [ -f "${env_php}" ] || die "${env_php} is missing: commit php/config/cli/env.php of the stack as app/etc/env.php" \
   "in the shop repository"
 
+read -r -a compose <<< "${COMPOSE:-magenx-deputy-go compose --}"
 # bin/magento of the new release in the magento CLI container; the other services are already running
-magento() { docker compose run --rm --no-deps -T -w "${release_dir}" magento "$@"; }
+magento() { "${compose[@]}" run --rm --no-deps -T -w "${release_dir}" magento "$@"; }
 
 # counted as the shop's own database user, inside the mariadb container: no password on a command line
-tables=$(docker compose exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_PASSWORD}" exec mariadb -u"${MARIADB_USER}" -N -B \
+tables=$("${compose[@]}" exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_PASSWORD}" exec mariadb -u"${MARIADB_USER}" -N -B \
   -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()" "${MARIADB_DATABASE}"')
 [[ "${tables}" =~ ^[0-9]+$ ]] || die "cannot count the tables of the database: ${tables}"
 
@@ -45,7 +46,7 @@ trap 'mv -f "${env_php}.deputy" "${env_php}"' EXIT
 echo "magento_db.sh: empty database, setup:install"
 # each ${VAR} is expanded by the shell in the container, from its environment: the secrets stay off the host
 # command line and out of the deputy log
-docker compose run --rm --no-deps -T -w "${release_dir}" --entrypoint /bin/sh magento -c 'exec php bin/magento setup:install \
+"${compose[@]}" run --rm --no-deps -T -w "${release_dir}" --entrypoint /bin/sh magento -c 'exec php bin/magento setup:install \
  --base-url="https://${DOMAIN}/" \
  --backend-frontname="${ADMIN_PATH}" \
  --key="${CRYPT_KEY}" \
