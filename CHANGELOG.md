@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.6.1...v2.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* platform images, signed stack bundle and server setup by magenx-deputy-go ([#336](https://github.com/magenx/Magento-2-docker-configuration/issues/336))
+
+### Features
+
+* platform images, signed stack bundle and server setup by magenx-deputy-go ([#336](https://github.com/magenx/Magento-2-docker-configuration/issues/336)) ([96d0dfc](https://github.com/magenx/Magento-2-docker-configuration/commit/96d0dfccb616ab196342131e7fa3c267cec5d23e))
+
 ## [1.6.1](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.6.0...v1.6.1) (2026-12-17)
 
 
