@@ -22,6 +22,31 @@ read -r -a compose <<< "${COMPOSE:-magenx-deputy-go compose --}"
 # bin/magento of the new release in the magento CLI container; the other services are already running
 magento() { "${compose[@]}" run --rm --no-deps -T -w "${release_dir}" magento "$@"; }
 
+# the DHI mariadb image creates only root (MARIADB_DATABASE, MARIADB_USER and MARIADB_PASSWORD are not read):
+# the shop's database and user come from here, as root inside the mariadb container, with the password of
+# .env.secrets. Also drops the anonymous users and the test database of mariadb-install-db. Runs on every
+# deploy and changes nothing when all is in place; no password on a command line
+"${compose[@]}" exec -T mariadb sh -s <<'EOS' || die "cannot create the database and user of the shop"
+set -eu
+for v in "${MARIADB_USER}" "${MARIADB_DATABASE}"; do
+  case "${v}" in
+    "" | *[!A-Za-z0-9_-]*) echo "MARIADB_USER and MARIADB_DATABASE: set, letters, digits, _ and - only" >&2; exit 1 ;;
+  esac
+done
+case "${MARIADB_PASSWORD}" in
+  "" | *"'"* | *\\*) echo "MARIADB_PASSWORD must be set, without ' or \\" >&2; exit 1 ;;
+esac
+MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" exec mariadb -uroot <<SQL
+DELETE FROM mysql.global_priv WHERE User = '';
+DROP DATABASE IF EXISTS test;
+CREATE DATABASE IF NOT EXISTS \`${MARIADB_DATABASE}\`;
+CREATE USER IF NOT EXISTS '${MARIADB_USER}'@'%' IDENTIFIED BY '${MARIADB_PASSWORD}';
+ALTER USER '${MARIADB_USER}'@'%' IDENTIFIED BY '${MARIADB_PASSWORD}';
+GRANT ALL ON \`${MARIADB_DATABASE}\`.* TO '${MARIADB_USER}'@'%';
+FLUSH PRIVILEGES;
+SQL
+EOS
+
 # counted as the shop's own database user, inside the mariadb container: no password on a command line
 tables=$("${compose[@]}" exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_PASSWORD}" exec mariadb -u"${MARIADB_USER}" -N -B \
   -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()" "${MARIADB_DATABASE}"')
