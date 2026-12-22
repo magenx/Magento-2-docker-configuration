@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.1.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v2.0.0...v2.1.0) (2026-12-22)
+
+
+### Features
+
+* app/etc/env.php of the release links to app/etc/env.php.dist ([#340](https://github.com/magenx/Magento-2-docker-configuration/issues/340)) ([183d926](https://github.com/magenx/Magento-2-docker-configuration/commit/183d926329fc57377933a1322e9c1b2749348eb0))
+
+
+### Bug Fixes
+
+* docker.sh confirms the database images on the first stack deploy ([#338](https://github.com/magenx/Magento-2-docker-configuration/issues/338)) ([eab6997](https://github.com/magenx/Magento-2-docker-configuration/commit/eab69975aadac7f4e7d14de3d5dd931de6c96b57))
+
 ## [2.0.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v1.6.1...v2.0.0) (2026-12-22)
 
 
