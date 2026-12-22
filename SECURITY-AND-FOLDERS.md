@@ -102,7 +102,7 @@ Service data (MariaDB, OpenSearch, Valkey, RabbitMQ, nginx logs and cache) is in
 │   │       ├── app/
 │   │       ├── bin/
 │   │       ├── vendor/
-│   │       ├── app/etc/env.php        # php/config/cli/env.php of the stack: connections and keys from the environment
+│   │       ├── app/etc/env.php -> env.php.dist  # php/config/cli/env.php of the stack: connections and keys from the environment
 │   │       └── ...                    # Full Magento installation
 │   └── shared/                        # Shared data across releases (deputy-stack.yaml dirs, deputy shared_links)
 │       ├── var/                       # Runtime data (logs, cache, tmp)

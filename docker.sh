@@ -257,13 +257,16 @@ deploy:
 health_check:
   enabled: false
 
-# persistent data of every Magento release, created by deputy-stack.yaml (dirs). app/etc/env.php is part of the
-# release: the stack's php/config/cli/env.php, which reads the connections and keys from the container environment
+# persistent data of every Magento release, created by deputy-stack.yaml (dirs), and app/etc/env.php on every server:
+# the release ships app/etc/env.php.dist (the stack's php/config/cli/env.php, which reads the connections and keys
+# from the container environment), so the shop's build never runs bin/magento with the stack's services
 shared_links:
   - source: $(q "${MAGENTO_ROOT_PATH}/shared/var")
     target: var
   - source: $(q "${MAGENTO_ROOT_PATH}/shared/pub/media")
     target: pub/media
+  - source: env.php.dist
+    target: app/etc/env.php
 
 stack:
   enabled: true

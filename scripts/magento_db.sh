@@ -1,8 +1,9 @@
 #!/bin/bash
 # The Magento database step of a code deploy. magenx-deputy-go runs it before the switch (pre_switch_commands, leader
 # only) while the old release still serves. COMPOSE is docker compose of the deployed stack, set by the deputy
-# config that docker.sh writes: "magenx-deputy-go compose -config FILE --". The release ships app/etc/env.php: the stack's
-# php/config/cli/env.php, which reads the connections and keys from the container environment.
+# config that docker.sh writes: "magenx-deputy-go compose -config FILE --". The release ships app/etc/env.php.dist: the
+# stack's php/config/cli/env.php, which reads the connections and keys from the container environment. Deputy links
+# app/etc/env.php to it (shared_links).
 #   - the database has tables: setup:upgrade when setup:db:status reports changes
 #   - the database is empty and MAGENTO_INSTALL=1 (docker.sh --install): setup:install, without an admin user
 #   - the database is empty otherwise: the deploy stops, import the database first
@@ -15,8 +16,8 @@ set -euo pipefail
 die() { echo "magento_db.sh: $*" >&2; exit 1; }
 release_dir="${1:?usage: magento_db.sh RELEASE_DIR}"
 env_php="${release_dir}/app/etc/env.php"
-[ -f "${env_php}" ] || die "${env_php} is missing: commit php/config/cli/env.php of the stack as app/etc/env.php" \
-  "in the shop repository"
+[ -f "${env_php}" ] || die "${env_php} is missing: commit php/config/cli/env.php of the stack as" \
+  "app/etc/env.php.dist in the shop repository (deputy links app/etc/env.php to it)"
 
 read -r -a compose <<< "${COMPOSE:-magenx-deputy-go compose --}"
 # bin/magento of the new release in the magento CLI container; the other services are already running
@@ -64,10 +65,18 @@ fi
 [ "${MAGENTO_INSTALL:-0}" = "1" ] || die "the database is empty: import the shop's database, or run docker.sh" \
   "with --install for a new shop"
 
-# setup:install writes the values it gets into app/etc/env.php: put the environment version back afterwards, also
-# when it fails
-cp -p "${env_php}" "${env_php}.deputy"
-trap 'mv -f "${env_php}.deputy" "${env_php}"' EXIT
+# setup:install writes the values it gets into app/etc/env.php: it gets a copy of its own, not the link to
+# env.php.dist, and the environment version comes back afterwards, also when it fails
+if [ -L "${env_php}" ]; then
+  link=$(readlink "${env_php}")
+  owner=$(stat -c '%u:%g' "${release_dir}")
+  cp -p --remove-destination "${env_php}" "${env_php}.install"
+  mv -f "${env_php}.install" "${env_php}"
+  trap 'ln -sfn "${link}" "${env_php}" && chown -h "${owner}" "${env_php}"' EXIT
+else
+  cp -p "${env_php}" "${env_php}.deputy"
+  trap 'mv -f "${env_php}.deputy" "${env_php}"' EXIT
+fi
 echo "magento_db.sh: empty database, setup:install"
 # each ${VAR} is expanded by the shell in the container, from its environment: the secrets stay off the host
 # command line and out of the deputy log
