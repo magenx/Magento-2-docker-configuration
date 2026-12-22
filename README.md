@@ -63,7 +63,7 @@ More details: [SECURITY-AND-FOLDERS.md](SECURITY-AND-FOLDERS.md)
 ### Requirements
 - Fresh Linux host: Debian 12/13 or Ubuntu 22/24, root access.
 - The stack bundle and images of a release of this repository (or the provider's platform fork) in ghcr.io, see [Build, test and release images](#package-build-test-and-release-images) and [Automatic deploys with magenx-deputy-go](#automatic-deploys-with-magenx-deputy-go).
-- The shop's Magento releases in ghcr.io (`deploy.oci_repository` of magenx-deputy-go, built by the shop repository's own pipeline), with the stack's `php/config/cli/env.php` committed as `app/etc/env.php`.
+- The shop's Magento releases in ghcr.io (`deploy.oci_repository` of magenx-deputy-go, built by the shop repository's own pipeline), with the stack's `php/config/cli/env.php` committed as `app/etc/env.php.dist`: the shop's build never runs `bin/magento` with the stack's services, and deputy links `app/etc/env.php` to it on every server.
 - A classic GitHub PAT with `read:packages` only, for a user that can read both packages.
 - Domain name, and a load balancer / proxy in front for TLS.
 
@@ -138,9 +138,9 @@ doco restart php cron varnish # custom/
 <br />
 
 ### Step 3. Magento releases
-Deputy deploys the Magento release of code tag `ENV` (the shop pipeline moves it) to `/opt/BRAND/magento/releases/<tag>`, links `var` and `pub/media` to `shared/`, and runs `scripts/magento_db.sh` of the deployed stack on the leader before it switches `public/current`:
+Deputy deploys the Magento release of code tag `ENV` (the shop pipeline moves it) to `/opt/BRAND/magento/releases/<tag>`, links `var` and `pub/media` to `shared/` and `app/etc/env.php` to the release's `app/etc/env.php.dist`, and runs `scripts/magento_db.sh` of the deployed stack on the leader before it switches `public/current`:
 - the database has tables: `setup:upgrade --keep-generated` when `setup:db:status` reports changes;
-- the database is empty and the server was set up with `--install`: `setup:install` with the connections of `.env.secrets`, no admin user. The release's `app/etc/env.php` (the stack's `php/config/cli/env.php`, which reads the connections and keys from the container environment) is put back afterwards;
+- the database is empty and the server was set up with `--install`: `setup:install` with the connections of `.env.secrets`, no admin user. It writes a copy of `app/etc/env.php` of its own; the link to the release's `app/etc/env.php.dist` (the stack's `php/config/cli/env.php`, which reads the connections and keys from the container environment) comes back afterwards;
 - the database is empty otherwise: the deploy stops, import the database first (Step 2).
 
 Then `cache:flush`. Status and logs:
