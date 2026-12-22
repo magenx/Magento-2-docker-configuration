@@ -129,8 +129,11 @@ EOF
 
 ARG PIE_MODULES
 COPY --from=pie /pie /usr/local/bin/pie
-RUN <<EOF
+RUN --mount=type=secret,id=github_token <<EOF
   set -e
+  # GitHub API token for the release lookups of PIE (Composer auth), a build secret: in no layer and no cache key.
+  # Without it the anonymous limit of 60 calls an hour per runner IP applies
+  [ ! -s /run/secrets/github_token ] || export COMPOSER_AUTH="{\"github-oauth\":{\"github.com\":\"$(cat /run/secrets/github_token)\"}}"
   for pie_module in ${PIE_MODULES}; do
     phpredis=' --enable-redis-igbinary --enable-redis-lz4 --with-liblz4=/usr/'
     # vendor part as a variable name: "open-telemetry" -> open_telemetry
@@ -142,9 +145,13 @@ EOF
 
 # Optional PIE extensions: built, then the ini PIE wrote is removed, so php loads exactly what it loaded before
 ARG PIE_MODULES_OPTIONAL
-RUN <<EOF
+RUN --mount=type=secret,id=github_token <<EOF
   set -e
   [ -n "${PIE_MODULES_OPTIONAL// /}" ] || exit 0
+  # GitHub API token for the release lookups of PIE (Composer auth), a build secret: in no layer and no cache key.
+  # Without it the anonymous limit of 60 calls an hour per runner IP applies
+  [ ! -s /run/secrets/github_token ] || export COMPOSER_AUTH="{\"github-oauth\":{\"github.com\":\"$(cat /run/secrets/github_token)\"}}"
+
   ls -1 ${PHP_INI_DIR}/conf.d/ > /tmp/conf.d.before
   php -m > /tmp/modules.before
   for pie_module in ${PIE_MODULES_OPTIONAL}; do

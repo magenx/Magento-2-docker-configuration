@@ -221,7 +221,8 @@ jobs:
           set +a
           IMAGE_REGISTRY="${registry}"
           read -ra targets <<< "${BUILD_SERVICES}"
-          args=()
+          # PIE looks up extension releases on the GitHub API (php/Dockerfile, build secret github_token)
+          args=(--set '*.secrets=id=github_token,env=GH_TOKEN')
           while IFS= read -r label; do
             [ -n "${label}" ] && args+=(--set "*.labels.${label}")
           done <<< "${LABELS}"

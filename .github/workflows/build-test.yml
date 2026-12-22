@@ -91,6 +91,9 @@ jobs:
           sudo sysctl -w vm.max_map_count=262144
 
       - name: Build all images with bake
+        env:
+          # PIE looks up extension releases on the GitHub API (php/Dockerfile, build secret github_token)
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -a
           . ./.env
@@ -102,7 +105,7 @@ jobs:
           [ -s "$RUNNER_TEMP/fingerprints.txt" ] || { echo "::error::no images fingerprinted"; exit 1; }
           mapfile -t targets < <(cut -d' ' -f1 "$RUNNER_TEMP/fingerprints.txt")
           echo "build: ${targets[*]}"
-          docker buildx bake -f docker-compose.yml --load "${targets[@]}"
+          docker buildx bake -f docker-compose.yml --load --set '*.secrets=id=github_token,env=GITHUB_TOKEN' "${targets[@]}"
           docker buildx prune -af
           for svc in "${targets[@]}"; do
             echo "${svc} ${IMAGE_REGISTRY}/${BRAND}-${svc}:${IMAGE_TAG}"
