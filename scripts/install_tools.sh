@@ -35,7 +35,7 @@ CRANE_SHA256_arm64=898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7
 # the first published release with the stack manifest (deputy-stack.yaml) and compose. Version only, no sha256: magenx-deputy-go releases
 # are immutable (repository setting), the assets of a published release cannot change; the install checks that
 # the binary reports this version. DEPUTY_VERSION in the environment overrides it.
-DEPUTY_VERSION="${DEPUTY_VERSION:-3.1.2}"
+DEPUTY_VERSION="${DEPUTY_VERSION:-3.1.3}"
 
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 

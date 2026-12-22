@@ -350,7 +350,7 @@ cosign verify-attestation --key cosign/cosign.pub --insecure-ignore-tlog=true --
 ```
 
 ### Automatic deploys with magenx-deputy-go
-[magenx-deputy-go](https://github.com/magenxcommerce/magenx-deputy-go) (3.1.2 or later: stack manifest, `compose`) runs the deploy commands above for every release, from the OCI registry (ghcr.io). It follows a moving tag (watch): the release workflow moves it, and that is the deploy. There is no webhook and no deploy secret: the cosign signatures are the trust anchor.
+[magenx-deputy-go](https://github.com/magenxcommerce/magenx-deputy-go) (3.1.3 or later: stack manifest, `compose`, registry login for the image checks) runs the deploy commands above for every release, from the OCI registry (ghcr.io). It follows a moving tag (watch): the release workflow moves it, and that is the deploy. There is no webhook and no deploy secret: the cosign signatures are the trust anchor.
 
 1. The `build` job packs the committed files of the release commit (`git archive`) plus `docker-compose.release.yml` into `stack_vX.Y.Z.tar.gz`. `.env.secrets`, `.env.customer` and `custom/` are never in the bundle. It pushes the bundle as the only layer of `<DEPUTY_OCI_REPOSITORY>:vX.Y.Z` (`crane append`, so the layer digest is the bundle sha256), annotated `org.opencontainers.image.version=vX.Y.Z`, and signs that manifest with the cosign key of the release workflow.
 2. After the release is published, the `publish` job moves the tag `DEPUTY_OCI_TAG` (default `production`) to the release. Deputy (watch) checks that tag every few minutes and deploys the new release. New servers deploy it at their first start (`magenx-deputy-go bootstrap`, or the watch).
