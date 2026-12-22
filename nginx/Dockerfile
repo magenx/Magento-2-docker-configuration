@@ -4,16 +4,12 @@ ARG NGINX_IMAGE
 ARG NGINX_DEV_IMAGE
 FROM ${NGINX_DEV_IMAGE} AS build
 
-ARG PHP_FPM
-ARG TIMEZONE
-ARG RESOLVER
-
 # Install build essential
 RUN <<EOF
   set -e
   apt-get update
   apt-get install -y --no-install-recommends \
-  build-essential gzip git wget libzstd-dev libpcre2-dev zlib1g-dev
+  build-essential gzip git wget libzstd-dev libpcre2-dev zlib1g-dev tzdata
   rm -rf /var/lib/apt/lists/*
 EOF
 
@@ -51,17 +47,15 @@ EOF
 COPY ./templates /tmp/templates
 RUN <<EOF
   set -e
-  ln -snf /usr/share/zoneinfo/${TIMEZONE} /etc/localtime && echo ${TIMEZONE} > /etc/timezone
-
   find /tmp/templates -name "*.template" -type f | while read template; do
     relative_path="${template#/tmp/templates/}";
     target_file="/etc/nginx/${relative_path%.template}";
     target_dir=$(dirname "$target_file");
     mkdir -p "$target_dir";
-    # DOMAIN, PROFILER and MAGENTO_ROOT_PATH are not rendered here: they differ per project or
-    # environment, or are secrets; compose renders them at up (runtime/*.conf, nginx-runtime volume)
-    envsubst '${PHP_FPM} ${TIMEZONE} ${RESOLVER}' \
-    < "$template" > "$target_file";
+    # copied as they are, no build-time values: DOMAIN, PROFILER and MAGENTO_ROOT_PATH differ per customer or
+    # environment, or are secrets; compose renders them at up (runtime/*.conf, nginx-runtime volume, runtime-config).
+    # No timezone either: compose sets TZ, zoneinfo is copied into the runtime image.
+    cp "$template" "$target_file";
     echo "Processed: $template -> $target_file";
   done
   
@@ -83,3 +77,4 @@ FROM ${NGINX_IMAGE}
 COPY --from=build /out/modules/ /usr/lib/nginx/modules/
 COPY --from=build /out/lib/ /usr/lib/
 COPY --from=build /etc/nginx /etc/nginx
+COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo

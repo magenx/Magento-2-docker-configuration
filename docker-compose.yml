@@ -65,6 +65,30 @@ x-hardening: &hardening
   pids_limit: ${CONTAINER_PIDS_LIMIT:-1024}
 
 # -----------------------------------------------------------------------------------------------------------------------
+#  Customer files (README "Platform images"), read-only bind mounts, never built into an image.
+#  custom/ is created by magenx-deputy-go from deputy-stack.yaml with an ACL that lets the container user
+#  (1${DHI_STACK_UID} on the host, userns-remap) read it. A missing file stops the container: no empty directory is created in its place.
+#  Compose does not see a changed file: docker compose restart php cron varnish
+# -----------------------------------------------------------------------------------------------------------------------
+x-custom-php-ini: &custom_php_ini
+  # loaded last by php, magento and cron through conf.d/zzz-runtime.ini: extension=NAME, ini values that win
+  type: bind
+  source: ./custom/php.ini
+  target: /etc/php/runtime/runtime.ini
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-custom-varnish-vcl: &custom_varnish_vcl
+  # included by varnish/config/default.vcl before its own subroutines
+  type: bind
+  source: ./custom/varnish.vcl
+  target: /etc/varnish/custom.vcl
+  read_only: true
+  bind:
+    create_host_path: false
+
+# -----------------------------------------------------------------------------------------------------------------------
 #  Services configuration parameters
 # -----------------------------------------------------------------------------------------------------------------------
 services:
@@ -91,10 +115,9 @@ services:
       MARIADB_USER:
       MARIADB_PASSWORD:
       TIMEZONE:
+    # backend network only, not published on the host: php, magento, cron and adminer reach mariadb:3306
     expose:
-      - "${MARIADB_PORT}"
-    ports:
-      - "127.0.0.1:${MARIADB_PORT}:${MARIADB_PORT}"
+      - "3306"
     networks:
       - backend
     volumes:
@@ -123,10 +146,6 @@ services:
         OPENSEARCH_IMAGE:
         OPENSEARCH_DEV_IMAGE:
         DHI_STACK_UID:
-    develop:
-      watch:
-        - path: ./opensearch
-          action: rebuild
     environment:
       - cluster.name=${BRAND}-cluster
       - node.name=${BRAND}-node1
@@ -139,7 +158,7 @@ services:
       # remove once the image ships Temurin 21.0.13.1+2 or later
       - OPENSEARCH_JAVA_OPTS=${OPENSEARCH_XMS} ${OPENSEARCH_XMX} -XX:-UseBASE64Intrinsics
     expose:
-      - "${OPENSEARCH_PORT}"
+      - "9200"
     # backend only: php, magento, cron (and adminer). No security plugin, so whatever reaches it has full
     # access; never on frontend (varnish, nginx, imgproxy, cloudflared)
     networks:
@@ -152,7 +171,7 @@ services:
     healthcheck:
       # no curl in the minimal dhi runtime image needed, bash only: plain HTTP over /dev/tcp,
       # 200 when the cluster is yellow or green, 408 while it is not
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/$$0 && printf 'GET /_cluster/health?wait_for_status=yellow&timeout=5s HTTP/1.0\\r\\n\\r\\n' >&3 && read -r -t 8 proto status _ <&3 && [[ $$status == 200 ]]", "${OPENSEARCH_PORT}"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/$$0 && printf 'GET /_cluster/health?wait_for_status=yellow&timeout=5s HTTP/1.0\\r\\n\\r\\n' >&3 && read -r -t 8 proto status _ <&3 && [[ $$status == 200 ]]", "9200"]
       <<: *healthcheck_default
     tmpfs:
       - /tmp:exec,uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1770
@@ -177,13 +196,14 @@ services:
       - --bind
       - cache
       - --port
-      - "${VALKEY_CACHE_PORT}"
+      - "6379"
       - --maxmemory
       - "${VALKEY_CACHE_SIZE}"
       - --requirepass
       - "${VALKEY_PASSWORD:?missing, load .env.secrets}"
     expose:
-      - "${VALKEY_CACHE_PORT}"
+      # 6379 like session: separate containers and host names, cache:6379 and session:6379
+      - "6379"
     networks:
       - frontend
     volumes:
@@ -191,7 +211,7 @@ services:
     restart: unless-stopped
     mem_limit: ${VALKEY_CACHE_SIZE}
     healthcheck:
-      test: ["CMD", "valkey-cli", "-h", "cache", "-p", "${VALKEY_CACHE_PORT}", "-a", "${VALKEY_PASSWORD:?missing, load .env.secrets}", "ping"]
+      test: ["CMD", "valkey-cli", "-h", "cache", "-p", "6379", "-a", "${VALKEY_PASSWORD:?missing, load .env.secrets}", "ping"]
       <<: *healthcheck_default
     tmpfs:
       - /tmp:uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1770
@@ -212,13 +232,13 @@ services:
       - --bind
       - session
       - --port
-      - "${VALKEY_SESSION_PORT}"
+      - "6379"
       - --maxmemory
       - "${VALKEY_SESSION_SIZE}"
       - --requirepass
       - "${VALKEY_PASSWORD:?missing, load .env.secrets}"
     expose:
-      - "${VALKEY_SESSION_PORT}"
+      - "6379"
     networks:
       - frontend
     volumes:
@@ -226,7 +246,7 @@ services:
     restart: unless-stopped
     mem_limit: ${VALKEY_SESSION_SIZE}
     healthcheck:
-      test: ["CMD", "valkey-cli", "-h", "session", "-p", "${VALKEY_SESSION_PORT}", "-a", "${VALKEY_PASSWORD:?missing, load .env.secrets}", "ping"]
+      test: ["CMD", "valkey-cli", "-h", "session", "-p", "6379", "-a", "${VALKEY_PASSWORD:?missing, load .env.secrets}", "ping"]
       <<: *healthcheck_default
     tmpfs:
       - /tmp:uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1770
@@ -255,8 +275,8 @@ services:
       # management.path_prefix in a rabbitmq.conf would not be applied.
       RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: '-rabbitmq_management path_prefix "/rabbitmq"'
     expose:
-      - "${RABBITMQ_PORT}"
-      - "${RABBITMQ_MANAGE_PORT}"
+      - "5672"
+      - "15672"
     networks:
       - frontend
     volumes:
@@ -285,23 +305,28 @@ services:
       args:
         VARNISH_IMAGE:
         VARNISH_DEV_IMAGE:
-        VARNISH_SIZE:
-        TIMEZONE:
-    develop:
-      watch:
-        - path: ./varnish
-          action: rebuild
     environment:
       DOMAIN:
       # never empty: default.vcl bypasses the cache for requests whose profiler header equals it
       PROFILER: ${PROFILER:?}
+      TZ: ${TIMEZONE:?}
     depends_on:
-      - nginx
-      - php
+      nginx:
+        condition: service_started
+      php:
+        condition: service_started
+      runtime-config:
+        condition: service_completed_successfully
+    # a new VARNISH_SECRET needs: docker compose up -d --force-recreate runtime-config varnish
     ports:
-      - "${HOST_PRIVATE_IP}:${HOST_PRIVATE_PORT}:${VARNISH_PORT}"
+      # varnishd -a varnish:80
+      - "${HOST_PRIVATE_IP}:${HOST_PRIVATE_PORT}:80"
     networks:
       - frontend
+    volumes:
+      # secret (VARNISH_SECRET), written by runtime-config
+      - varnish-runtime:/etc/varnish/runtime:ro
+      - *custom_varnish_vcl
     tmpfs:
       - /var/lib/varnish/varnishd:exec,uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1770,size=256m
     command:
@@ -313,7 +338,7 @@ services:
       - -f 
       - /etc/varnish/default.vcl
       - -S 
-      - /etc/varnish/secret
+      - /etc/varnish/runtime/secret
       - -s 
       - malloc,${VARNISH_SIZE}
       - -I 
@@ -342,19 +367,15 @@ services:
         PHP_FPM_IMAGE:
         PHP_IMAGE:
         PHP_EXTENSION:
-        PHP_FPM:
-        PHP_FPM_PORT:
+        PHP_EXTENSION_OPTIONAL:
+        PHP_BUILD_PACKAGES:
         PIE_IMAGE:
         PIE_MODULES:
+        PIE_MODULES_OPTIONAL:
         BUSYBOX_IMAGE:
         COMPOSER_IMAGE:
         GO_DEV_IMAGE:
         DHI_STACK_UID:
-        TIMEZONE:
-    develop:
-      watch:
-        - path: ./php
-          action: rebuild
     environment: &php_magento_env
       # php-fpm.d/www.conf: pm.max_children (only php-fpm reads it)
       PHP_FPM_MAX_CHILDREN:
@@ -370,11 +391,15 @@ services:
       CRYPT_KEY:
       CURRENT_SYMLINK:
       GRAPHQL_ID_SALT:
+      # php.ini date.timezone = ${TIMEZONE} at start, TZ for the process clock (zoneinfo is in the image)
+      TIMEZONE:
+      TZ: ${TIMEZONE:?}
     depends_on:
       mariadb:
         condition: service_healthy
     expose:
-      - "${PHP_FPM_PORT}"
+      # php-fpm listen = 9000 (php/config/fpm/www.conf), nginx fastcgi_pass php:9000 (nginx/templates/maps/magento.conf)
+      - "9000"
     networks:
       - backend
       - frontend
@@ -383,6 +408,7 @@ services:
       - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro
       - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var
       - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media
+      - *custom_php_ini
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     entrypoint: ["php-fpm", "-F"]
     restart: unless-stopped
@@ -406,10 +432,6 @@ services:
         <<: *build_labels
       args:
         <<: *php_magento_args
-    develop:
-      watch:
-        - path: ./magento
-          action: rebuild
     environment:
       <<: *php_magento_env
       COMPOSER_MEMORY_LIMIT:
@@ -420,6 +442,8 @@ services:
       - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var
       - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media
       - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases
+      # same php settings as php-fpm: composer and setup:di:compile see the extensions of custom/php.ini
+      - *custom_php_ini
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     networks:
       - backend
@@ -430,13 +454,14 @@ services:
     <<: [*ulimits, *logger, *hardening]
 
 # -----------------------------------------------------------------------------------------------------------------------
-#  Nginx settings that differ per environment: compose copies the configs (rendered from DOMAIN of .env and the
-#  .env.ENV override) into the nginx-runtime volume and the container exits. Compose cannot copy configs into a
-#  read_only container, so this one-shot is not read_only; nginx mounts the volume read-only. Same image as nginx,
-#  pinned with it in docker-compose.release.yml.
+#  Settings that differ per customer or environment, or are secrets: compose copies the configs and secrets (rendered
+#  from .env, .env.customer, the .env.ENV override and .env.secrets) into the nginx-runtime and varnish-runtime volumes
+#  and the container exits. Compose cannot copy configs into a read_only container, so this one-shot is not read_only;
+#  nginx and varnish mount the volumes read-only. Same image as nginx, pinned with it in
+#  docker-compose.release.yml. The images are the same for every customer, see README "Platform images".
 # -----------------------------------------------------------------------------------------------------------------------
-  nginx-runtime:
-    container_name: nginx-runtime
+  runtime-config:
+    container_name: runtime-config
     image: ${IMAGE_REGISTRY:?}/${BRAND:?}-nginx:${IMAGE_TAG:?}
     entrypoint: ["nginx"]
     command: ["-v"]
@@ -444,6 +469,14 @@ services:
     restart: "no"
     volumes:
       - nginx-runtime:/etc/nginx/runtime
+      - varnish-runtime:/etc/runtime/varnish
+    secrets:
+      # varnishd -S / varnishadm, readable by the varnish user only
+      - source: varnish_secret
+        target: /etc/runtime/varnish/secret
+        uid: "${DHI_STACK_UID}"
+        gid: "${DHI_STACK_UID}"
+        mode: 0400
     configs:
       - source: nginx_server_name
         target: /etc/nginx/runtime/server_name.conf
@@ -479,26 +512,26 @@ services:
         <<: *php_magento_args
         NGINX_IMAGE:
         NGINX_DEV_IMAGE:
-        RESOLVER:
-    develop:
-      watch:
-        - path: ./nginx
-          action: rebuild
     depends_on:
       mariadb:
         condition: service_healthy
       php:
         condition: service_started
-      nginx-runtime:
+      runtime-config:
         condition: service_completed_successfully
-    # a changed value recreates nginx-runtime (new configs) and, through these labels, nginx, which reads them at start.
+    # a changed value recreates runtime-config (new configs) and, through these labels, nginx, which reads them at start.
     # PROFILER is a secret: docker inspect shows it here, as it does in the varnish env.
     labels:
       com.magenx.nginx.domain: "${DOMAIN:?}"
       com.magenx.nginx.root_path: "${MAGENTO_ROOT_PATH:?}/${CURRENT_SYMLINK:?}"
       com.magenx.nginx.profiler: "${PROFILER:?}"
+    environment:
+      # log timestamps, zoneinfo is in the image; nginx keeps TZ when it clears the environment
+      TZ: ${TIMEZONE:?}
     expose:
-      - "${NGINX_PORT}"
+      # shop (listen nginx:80, behind varnish) and private admin vhost (listen nginx:8081, cloudflared)
+      - "80"
+      - "8081"
     networks:
       - frontend 
     volumes:
@@ -508,7 +541,7 @@ services:
       - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro
       - nginx-logs:/var/log/nginx
       - nginx-cache:/var/cache/nginx
-      # DOMAIN, MAGENTO_ROOT_PATH and PROFILER are not built into the image: runtime/*.conf, rendered by nginx-runtime
+      # DOMAIN, MAGENTO_ROOT_PATH and PROFILER are not built into the image: runtime/*.conf, rendered by runtime-config
       - nginx-runtime:/etc/nginx/runtime:ro
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     restart: unless-stopped
@@ -534,10 +567,6 @@ services:
         <<: *php_magento_args
         SUPERCRONIC_VERSION:
         SUPERCRONIC_COMMIT:
-    develop:
-      watch:
-        - path: ./php
-          action: rebuild
     environment:
       <<: *php_magento_env
     depends_on:
@@ -551,6 +580,7 @@ services:
       - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro
       - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var
       - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media
+      - *custom_php_ini
     working_dir: "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
     entrypoint: ["/usr/local/bin/supercronic"]
     command: ["/etc/crontab"]
@@ -580,7 +610,8 @@ services:
       IMGPROXY_AUTO_AVIF:
       IMGPROXY_QUALITY:
       IMGPROXY_FORMAT_QUALITY:
-      IMGPROXY_BIND:
+      # nginx upstream imgproxy:4593 (http.d/upstreams.conf)
+      IMGPROXY_BIND: ":4593"
       IMGPROXY_USE_ETAG:
       IMGPROXY_CONCURRENCY:
       IMGPROXY_TIMEOUT:
@@ -594,7 +625,7 @@ services:
     volumes:
       - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media:ro
     expose:
-      - "${IMGPROXY_PORT}"
+      - "4593"
     networks:
       - frontend
     working_dir: "${MAGENTO_ROOT_PATH}/shared/pub/media"
@@ -662,7 +693,11 @@ services:
         ADMINER_VERSION:
         ADMINER_SHA256:
     profiles: [adminer]
-    # no environment: the pool clears it anyway, Adminer logs in with the form's credentials only
+    # timezone only: php-fpm reads ${TIMEZONE} in www.conf at start, the pool clears the environment,
+    # Adminer logs in with the form's credentials only
+    environment:
+      TIMEZONE:
+      TZ: ${TIMEZONE:?}
     entrypoint: ["php-fpm", "-F"]
     expose:
       - "9000"
@@ -702,6 +737,7 @@ volumes:
   nginx-cache:
   nginx-logs:
   nginx-runtime:
+  varnish-runtime:
 
 # -----------------------------------------------------------------------------------------------------------------------
 #   nginx settings that differ per project or environment, or are secrets, rendered from DOMAIN, MAGENTO_ROOT_PATH,
@@ -738,3 +774,11 @@ configs:
   nginx_profiler_db:
     content: |
       "${PROFILER:?}" "true";
+
+# -----------------------------------------------------------------------------------------------------------------------
+#   Secrets copied by runtime-config, from .env.secrets. Not built into any image.
+# -----------------------------------------------------------------------------------------------------------------------
+
+secrets:
+  varnish_secret:
+    environment: VARNISH_SECRET

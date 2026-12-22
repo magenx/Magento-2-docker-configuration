@@ -9,16 +9,17 @@
 - Configured in `/etc/docker/daemon.json`
 
 ### 2. **Container User Isolation**
-Each service runs as a non-root user with specific UID:
-- **PHP/Magento**: UID 1001 (`php-magenx`)
-- **Nginx**: UID 8080
-- **MariaDB**: UID 3306
-- **Redis Cache**: UID 6380
-- **Redis Session**: UID 6379
-- **RabbitMQ**: UID 5672
-- **OpenSearch**: UID 9200
-- **Varnish**: UID 6082
-- **ImgProxy**: UID 4593
+The hardened images run as the non-root user `65532` (`DHI_STACK_UID`), host UID `165532` through userns-remap.
+
+Fixed ports, the same on every server, inside the docker networks only unless noted (not settings in `.env`):
+- **varnish**: `varnish:80`, published on `HOST_PRIVATE_IP:HOST_PRIVATE_PORT`; admin `varnish:6082`
+- **nginx**: `nginx:80` (shop, behind varnish), `nginx:8081` (private admin vhost, cloudflared)
+- **php-fpm**: `php:9000`, **adminer**: `adminer:9000`
+- **mariadb**: `mariadb:3306`, backend network only, not published on the host
+- **valkey**: `cache:6379`, `session:6379` (two containers, two host names)
+- **rabbitmq**: `rabbitmq:5672`, management `rabbitmq:15672`
+- **opensearch**: `opensearch:9200`
+- **imgproxy**: `imgproxy:4593`
 
 ### 3. **Network Segmentation**
 Two isolated Docker networks:
@@ -48,7 +49,9 @@ ACL: u:UID:rwX,g:UID:rwX,o::-
 ### 6. **Container Security Hardening**
 - **ulimits**: Increased file descriptors (65536) and memlock (-1)
 - **capabilities**: all dropped (`cap_drop: ALL`), `no-new-privileges:true`
-- **read-only root filesystem**: `read_only: true` on all containers, writable paths are volumes or tmpfs only. The one exception is the one-shot `nginx-runtime` (no network, exits after `nginx -v`): compose copies the per-environment nginx settings (`DOMAIN`) into its volume, which compose cannot do in a read-only container; nginx mounts that volume read-only
+- **read-only root filesystem**: `read_only: true` on all containers, writable paths are volumes or tmpfs only. The one exception is the one-shot `runtime-config` (no network, exits after `nginx -v`): compose copies the per-customer and per-environment nginx settings (`DOMAIN`) and the varnish secret (`VARNISH_SECRET`, owner `DHI_STACK_UID`, mode 0400) into its volumes, which compose cannot do in a read-only container; nginx and varnish mount those volumes read-only
+- **customer files**: `custom/php.ini` and `custom/varnish.vcl` are read-only bind mounts into php, magento, cron and varnish, readable through an ACL for host UID `165532` only (`deputy-stack.yaml`)
+- **no secrets in images**: every password, key and the varnish secret come from `.env.secrets` at start, an image pulled by anyone holds none
 - **pids_limit**: `CONTAINER_PIDS_LIMIT` (default 1024) processes per container
 - **read-only mounts**: Application code mounted read-only for nginx and php-fpm
 - **tmpfs**: `/tmp` on every container (owner `DHI_STACK_UID`, mode 1770), Varnish working dir (256MB, mode 1770)
@@ -77,6 +80,7 @@ Containers monitored with health checks:
 ### 10. **Image Security**
 - Official images used with SHA256 digest pinning
 - Images from: Docker Hub, GitHub Container Registry (ghcr.io)
+- Built, Trivy-scanned and smoke tested in GitHub Actions, pushed to ghcr.io, every digest signed with cosign with a signed SPDX SBOM attestation; the server verifies signatures before it pulls (`scripts/verify_release.sh`, or magenx-deputy-go)
 - Debian Trixie-slim base for PHP/Magento containers
 - Alpine-based images for Nginx, Redis, Varnish, RabbitMQ
 
@@ -98,21 +102,24 @@ Service data (MariaDB, OpenSearch, Valkey, RabbitMQ, nginx logs and cache) is in
 │   │       ├── app/
 │   │       ├── bin/
 │   │       ├── vendor/
+│   │       ├── app/etc/env.php        # php/config/cli/env.php of the stack: connections and keys from the environment
 │   │       └── ...                    # Full Magento installation
-│   └── shared/                        # Shared data across releases
+│   └── shared/                        # Shared data across releases (deputy-stack.yaml dirs, deputy shared_links)
 │       ├── var/                       # Runtime data (logs, cache, tmp)
 │       │   └── tmp/                   # Upload and temp directory
 │       └── pub/media/                 # User-uploaded media files
 │
-└── docker/                            # Docker configuration
-    ├── docker-compose.yml
-    ├── .env                           # Environment variables (settings)
-    ├── .env.secrets                   # Passwords, Magento keys, random paths (600)
-    ├── php/
-    ├── nginx/
-    ├── mariadb/
-    ├── varnish/
-    └── ...
+└── stack/                             # Stack releases deployed by magenx-deputy-go
+    ├── current -> releases/v1.2.3     # The running stack: run doco here
+    ├── releases/
+    │   └── v1.2.3/                    # Signed stack bundle: docker-compose.yml, .env, docker-compose.release.yml, ...
+    │       ├── .env.customer -> ../../shared/.env.customer
+    │       ├── .env.secrets -> ../../shared/.env.secrets
+    │       └── custom -> ../../shared/custom
+    └── shared/                        # Server files of deputy-stack.yaml, kept across releases
+        ├── .env.customer              # Customer settings (DOMAIN, ...)
+        ├── .env.secrets               # Passwords, Magento keys, random paths (600)
+        └── custom/                    # php.ini, varnish.vcl (ACL for 165532)
 ```
 
 ### Container Mount Points
@@ -124,6 +131,7 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var      # Read-write runtime
   - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media  # Read-write media
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases          # Read-write releases
+  - ./custom/php.ini:/etc/php/runtime/runtime.ini:ro               # customer php settings, conf.d/zzz-runtime.ini
 ```
 
 #### Nginx Container
@@ -135,7 +143,7 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases:ro       # Read-only releases
   - nginx-logs:/var/log/nginx                                     # Logs (named volume)
   - nginx-cache:/var/cache/nginx                                  # Cache (named volume)
-  - nginx-runtime:/etc/nginx/runtime:ro                           # DOMAIN settings, written by nginx-runtime
+  - nginx-runtime:/etc/nginx/runtime:ro                           # DOMAIN settings, written by runtime-config
 ```
 
 #### Magento Container (CLI/Deployment)
@@ -145,6 +153,7 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var      # Read-write runtime
   - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media  # Read-write media
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases          # Read-write releases
+  - ./custom/php.ini:/etc/php/runtime/runtime.ini:ro               # customer php settings, conf.d/zzz-runtime.ini
 ```
 
 #### Cron Container
@@ -154,6 +163,14 @@ volumes:
   - ${MAGENTO_ROOT_PATH}/shared/var:${MAGENTO_ROOT_PATH}/shared/var      # Read-write runtime
   - ${MAGENTO_ROOT_PATH}/shared/pub/media:${MAGENTO_ROOT_PATH}/shared/pub/media  # Read-write media
   - ${MAGENTO_ROOT_PATH}/releases:${MAGENTO_ROOT_PATH}/releases          # Read-write releases
+  - ./custom/php.ini:/etc/php/runtime/runtime.ini:ro               # customer php settings, conf.d/zzz-runtime.ini
+```
+
+#### Varnish Container
+```yaml
+volumes:
+  - varnish-runtime:/etc/varnish/runtime:ro                       # secret, written by runtime-config
+  - ./custom/varnish.vcl:/etc/varnish/custom.vcl:ro                # customer VCL, included by default.vcl
 ```
 
 #### ImgProxy Container
@@ -209,9 +226,9 @@ volumes:
 - `CURRENT_SYMLINK`: `public/current` (active deployment)
 
 ### Security Tokens
-- Auto-generated during setup via `scripts/random_generator.sh`
-- Stored in `.env.secrets` file, loaded with `COMPOSE_ENV_FILES=.env,.env.secrets`
-- Includes: Redis, RabbitMQ, MariaDB passwords
+- Generated by magenx-deputy-go from `deputy-stack.yaml`, once, when missing or empty, never changed afterwards
+- Stored in `.env.secrets` (`/opt/BRAND/stack/shared`, mode 600), loaded with `.env` and `.env.customer`
+- Includes: Valkey, RabbitMQ, MariaDB passwords, admin path, profiler key, varnish secret, `CRYPT_KEY`, `GRAPHQL_ID_SALT`
 - Admin path randomized; RabbitMQ and Adminer only on the private admin hostname behind Cloudflare Access
 
 ---

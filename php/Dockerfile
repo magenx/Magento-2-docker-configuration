@@ -51,7 +51,11 @@ EOF
 FROM ${PHP_DEV_IMAGE} AS build
 
 ARG PHP_EXTENSION
-ARG TIMEZONE
+# Platform images: extensions built into every image but loaded only where a customer enables them
+# (extension=NAME in custom/php.ini, read at start through conf.d/zzz-runtime.ini)
+ARG PHP_EXTENSION_OPTIONAL
+# extra apt -dev packages the optional extensions need to compile, runtime libraries are collected below
+ARG PHP_BUILD_PACKAGES
 
 # Build dependencies for Magento extensions
 RUN <<EOF
@@ -83,7 +87,8 @@ RUN <<EOF
   libssl-dev \
   libxml2-dev \
   liblz4-dev \
-  zlib1g-dev
+  zlib1g-dev \
+  ${PHP_BUILD_PACKAGES}
 EOF
 
 SHELL ["/bin/bash", "-c"]
@@ -95,10 +100,10 @@ ARG PHP_GD="--with-freetype --with-jpeg --with-webp --with-avif"
 ARG PHP_XSL="--with-xsl"
 ARG PHP_ZIP="--with-libzip"
 
-# Compile extensions from PHP source
+# Compile extensions from PHP source, the optional ones without their conf.d ini (not loaded)
 RUN <<EOF
   set -e
-  for ext in ${PHP_EXTENSION}; do
+  for ext in ${PHP_EXTENSION} ${PHP_EXTENSION_OPTIONAL}; do
     echo "=== Building $ext ==="
     if [ -d "ext/$ext" ]; then
       cd "ext/$ext"
@@ -108,9 +113,11 @@ RUN <<EOF
       ${PHP_CONFIGURE} $options
       make
       make install
-      php_api_version=$(php -i | grep "PHP API =" | awk '{print $NF}')
-      echo "extension=${PHP_PREFIX}/lib/php/extensions/no-debug-non-zts-${php_api_version}/${ext}.so" \
-        > ${PHP_INI_DIR}/conf.d/${ext}.ini
+      if [[ " ${PHP_EXTENSION} " == *" ${ext} "* ]]; then
+        php_api_version=$(php -i | grep "PHP API =" | awk '{print $NF}')
+        echo "extension=${PHP_PREFIX}/lib/php/extensions/no-debug-non-zts-${php_api_version}/${ext}.so" \
+          > ${PHP_INI_DIR}/conf.d/${ext}.ini
+      fi
       cd ${PHP_SRC_DIR}
       echo "=== Built $ext ==="
     else
@@ -131,6 +138,26 @@ RUN <<EOF
     pie_module_options="${pie_module_options//-/_}"
     pie install "$pie_module" ${!pie_module_options}
   done
+EOF
+
+# Optional PIE extensions: built, then the ini PIE wrote is removed, so php loads exactly what it loaded before
+ARG PIE_MODULES_OPTIONAL
+RUN <<EOF
+  set -e
+  [ -n "${PIE_MODULES_OPTIONAL// /}" ] || exit 0
+  ls -1 ${PHP_INI_DIR}/conf.d/ > /tmp/conf.d.before
+  php -m > /tmp/modules.before
+  for pie_module in ${PIE_MODULES_OPTIONAL}; do
+    pie_module_options="${pie_module%/*}"
+    pie_module_options="${pie_module_options//-/_}"
+    pie install "$pie_module" ${!pie_module_options}
+  done
+  comm -13 /tmp/conf.d.before <(ls -1 ${PHP_INI_DIR}/conf.d/) | while read -r ini; do
+    echo "=== optional, not loaded: ${ini}: $(cat "${PHP_INI_DIR}/conf.d/${ini}")"
+    rm -f "${PHP_INI_DIR}/conf.d/${ini}"
+  done
+  php -m | diff /tmp/modules.before - || { echo "PIE_MODULES_OPTIONAL: an extension is still loaded"; exit 1; }
+  rm -f /tmp/conf.d.before /tmp/modules.before
 EOF
 
 # Collect runtime shared libraries pulled in by the compiled extensions
@@ -165,24 +192,24 @@ RUN <<EOF
   done
 EOF
 
-# Shared across all targets: timezone
-# MAGENTO_ROOT_PATH is not built in: compose mounts it and passes it in the environment
+# Shared across all targets: per customer php settings, read at start
+# MAGENTO_ROOT_PATH, TIMEZONE and the customer's php settings are not built in: compose passes them at start.
+# zzz-runtime.ini is loaded last, after zz_override.ini and zz-cli-override.ini, so its values win.
+# It points at the customer's custom/php.ini (bind mount): php skips it when it is missing.
 RUN <<EOF
   set -e
-  cp /usr/share/zoneinfo/${TIMEZONE} /tmp/localtime
-  echo ${TIMEZONE} > /etc/timezone
+  ln -s /etc/php/runtime/runtime.ini ${PHP_INI_DIR}/conf.d/zzz-runtime.ini
 EOF
 
 # ---------------------------------------------------------------------
 #  PER-TARGET BUILD STAGES
 # ---------------------------------------------------------------------
 # adminer: the MySQL-only single-file release (checksum pinned in .env) and its php-fpm pool config.
-# The runtime is the php image itself (pdo_mysql, runtime libs, timezone), see target adminer below.
+# The runtime is the php image itself (pdo_mysql, runtime libs, zoneinfo), see target adminer below.
 FROM build AS build-adminer
 
 ARG ADMINER_VERSION
 ARG ADMINER_SHA256
-ARG TIMEZONE
 
 COPY config/adminer/ /tmp/adminer-conf/
 
@@ -193,8 +220,9 @@ RUN <<EOF
   wget -q -O ${stage}/www/index.php \
     "https://github.com/vrana/adminer/releases/download/v${ADMINER_VERSION}/adminer-${ADMINER_VERSION}-mysql-en.php"
   echo "${ADMINER_SHA256}  ${stage}/www/index.php" | sha256sum -c -
-  envsubst < /tmp/adminer-conf/php-fpm.conf > ${stage}/etc/php-fpm.conf
-  envsubst < /tmp/adminer-conf/www.conf     > ${stage}/etc/php-fpm.d/www.conf
+  envsubst '${PHP_PREFIX}' < /tmp/adminer-conf/php-fpm.conf > ${stage}/etc/php-fpm.conf
+  # ${TIMEZONE} stays: php-fpm reads it from its environment at start
+  install -m 644 /tmp/adminer-conf/www.conf ${stage}/etc/php-fpm.d/www.conf
   chmod -R a+rX,go-w ${stage}
 EOF
 
@@ -205,12 +233,12 @@ ARG DHI_STACK_UID
 
 COPY config/fpm/ /tmp/fpm/
 
-# ${MAGENTO_ROOT_PATH} and ${CURRENT_SYMLINK} stay in the configs: php-fpm reads them from its environment at start
+# ${MAGENTO_ROOT_PATH}, ${CURRENT_SYMLINK} and ${TIMEZONE} stay in the configs: php-fpm reads them from its environment at start
 RUN <<EOF
   set -e
   mkdir -p ${PHP_PREFIX}/etc/php-fpm.d
-  envsubst '${DHI_STACK_UID} ${TIMEZONE} ${PHP_PREFIX}' < /tmp/fpm/www.conf     > ${PHP_PREFIX}/etc/php-fpm.d/www.conf
-  envsubst '${DHI_STACK_UID} ${TIMEZONE} ${PHP_PREFIX}' < /tmp/fpm/php-fpm.conf > ${PHP_PREFIX}/etc/php-fpm.conf
+  envsubst '${DHI_STACK_UID} ${PHP_PREFIX}' < /tmp/fpm/www.conf     > ${PHP_PREFIX}/etc/php-fpm.d/www.conf
+  envsubst '${DHI_STACK_UID} ${PHP_PREFIX}' < /tmp/fpm/php-fpm.conf > ${PHP_PREFIX}/etc/php-fpm.conf
   install -m 644 /tmp/fpm/zz_override.ini ${PHP_INI_DIR}/conf.d/zz_override.ini
   touch ${PHP_PREFIX}/etc/php-fpm.d/{zz-docker.conf,docker.conf}
 EOF
@@ -222,7 +250,8 @@ COPY config/cli/ /tmp/cli/
 
 RUN <<EOF
   set -e
-  envsubst < /tmp/cli/zz-cli-override.ini > ${PHP_INI_DIR}/conf.d/zz-cli-override.ini
+  # ${TIMEZONE} stays: php reads it from its environment at start
+  install -m 644 /tmp/cli/zz-cli-override.ini ${PHP_INI_DIR}/conf.d/zz-cli-override.ini
 
   # n98-magerun2 — failure here fails the build
   mkdir -p /usr/local/bin/
@@ -241,7 +270,8 @@ COPY config/cli/ /tmp/cli/
 
 RUN <<EOF
   set -e
-  envsubst < /tmp/cli/zz-cli-override.ini > ${PHP_INI_DIR}/conf.d/zz-cli-override.ini
+  # ${TIMEZONE} stays: php reads it from its environment at start
+  install -m 644 /tmp/cli/zz-cli-override.ini ${PHP_INI_DIR}/conf.d/zz-cli-override.ini
 EOF
 
 # =====================================================================
@@ -253,8 +283,7 @@ COPY --from=build-php ${PHP_PREFIX}/lib/php/extensions/     ${PHP_PREFIX}/lib/ph
 COPY --from=build-php ${PHP_PREFIX}/etc/php-fpm.d/          ${PHP_PREFIX}/etc/php-fpm.d/
 COPY --from=build-php ${PHP_PREFIX}/etc/php-fpm.conf        ${PHP_PREFIX}/etc/php-fpm.conf
 COPY --from=build-php ${PHP_INI_DIR}/conf.d/                ${PHP_INI_DIR}/conf.d/
-COPY --from=build-php /etc/timezone                         /etc/timezone
-COPY --from=build-php /tmp/localtime                        /etc/localtime
+COPY --from=build-php /usr/share/zoneinfo                   /usr/share/zoneinfo
 COPY --from=build-php /tmp/runtime-libs/                    /usr/lib/
 
 # =====================================================================
@@ -275,8 +304,7 @@ WORKDIR /var/www/adminer
 FROM ${PHP_IMAGE} AS magento-base
 
 COPY --from=build ${PHP_PREFIX}/lib/php/extensions/ ${PHP_PREFIX}/lib/php/extensions/
-COPY --from=build /etc/timezone                     /etc/timezone
-COPY --from=build /tmp/localtime                    /etc/localtime
+COPY --from=build /usr/share/zoneinfo               /usr/share/zoneinfo
 COPY --from=build /tmp/runtime-libs/                /usr/lib/
 
 COPY --from=busybox /bin/busybox /bin/busybox

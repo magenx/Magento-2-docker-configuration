@@ -1,7 +1,8 @@
 name: image-scan
 
-# Nightly CVE scan of the images in the latest release (docker-compose.release.yml asset):
-# trivy reports CRITICAL or HIGH CVEs with a fix (exceptions in .trivyignore).
+# Nightly check of the images in the latest release (docker-compose.release.yml asset):
+#   - cosign signature and SBOM attestation still verify against cosign/cosign.pub
+#   - trivy finds no CRITICAL or HIGH CVE with a fix (exceptions in .trivyignore)
 # CVEs published after the release show up here without a rebuild.
 # Findings are kept in one open issue with label image-cve: created on the first finding, updated and commented
 # when the findings change, closed on a clean run. A failing scan fails the run.
@@ -35,10 +36,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install trivy
+      - name: Install cosign and trivy
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          INSTALL_DIR="$RUNNER_TEMP/bin" bash scripts/install_tools.sh trivy
+          INSTALL_DIR="$RUNNER_TEMP/bin" bash scripts/install_tools.sh cosign trivy
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Login to ghcr.io
@@ -59,16 +60,24 @@ jobs:
             "$RUNNER_TEMP/docker-compose.release.yml" > "$RUNNER_TEMP/images.txt"
           cat "$RUNNER_TEMP/images.txt"
 
-      - name: Scan for CVEs
+      - name: Verify signatures and scan for CVEs
         id: scan
         if: steps.release.outputs.tag != ''
         env:
           TAG: ${{ steps.release.outputs.tag }}
         run: |
+          verify_rc=0
+          bash scripts/verify_release.sh --sbom "$RUNNER_TEMP/docker-compose.release.yml" \
+            > "$RUNNER_TEMP/verify.txt" 2>&1 || verify_rc=$?
           scan_rc=0
           bash scripts/scan_images.sh "$RUNNER_TEMP/images.txt" > "$RUNNER_TEMP/scan.md" || scan_rc=$?
           {
-            echo "Nightly CVE scan of release ${TAG}, run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "Nightly check of release ${TAG}, run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo "### Signatures (cosign)"
+            echo '```'
+            cat "$RUNNER_TEMP/verify.txt"
+            echo '```'
             echo
             cat "$RUNNER_TEMP/scan.md"
           } > "$RUNNER_TEMP/report.md"
@@ -77,9 +86,10 @@ jobs:
           # so findings in the images that did scan are read from the report
           grep -E '^\| [^|]+ \| (CRITICAL|HIGH) \|' "$RUNNER_TEMP/scan.md" > "$RUNNER_TEMP/fixable.txt" || true
           findings=false
-          { [ "${scan_rc}" -eq 1 ] || [ -s "$RUNNER_TEMP/fixable.txt" ]; } && findings=true
-          # rows of the fixable CVEs, the issue is commented only when they change
-          hash=$(sort "$RUNNER_TEMP/fixable.txt" | sha256sum | cut -c1-16)
+          { [ "${verify_rc}" -ne 0 ] || [ "${scan_rc}" -eq 1 ] || [ -s "$RUNNER_TEMP/fixable.txt" ]; } && findings=true
+          # rows of the failed checks and fixable CVEs, the issue is commented only when they change
+          hash=$( { grep FAILED "$RUNNER_TEMP/verify.txt" || true; cat "$RUNNER_TEMP/fixable.txt"; } \
+            | sort | sha256sum | cut -c1-16)
           {
             echo "findings=${findings}"
             echo "hash=${hash}"
@@ -103,20 +113,20 @@ jobs:
               gh label create "${LABEL}" --repo "${GITHUB_REPOSITORY}" --color B60205 \
                 --description "Nightly image-scan findings" --force
               gh issue create --repo "${GITHUB_REPOSITORY}" --label "${LABEL}" \
-                --title "Release images: known CVEs with a fix" --body-file "${body}"
+                --title "Release images: known CVEs or failed signature checks" --body-file "${body}"
             else
               previous=$(gh issue view "${issue}" --repo "${GITHUB_REPOSITORY}" --json body --jq .body \
                 | grep -oE 'findings:[0-9a-f]+' || true)
               gh issue edit "${issue}" --repo "${GITHUB_REPOSITORY}" --body-file "${body}"
               if [ "${previous}" != "findings:${HASH}" ]; then
                 gh issue comment "${issue}" --repo "${GITHUB_REPOSITORY}" \
-                  --body "Findings changed in the nightly scan of ${TAG}, see the issue description."
+                  --body "Findings changed in the nightly check of ${TAG}, see the issue description."
               fi
             fi
           elif [ -n "${issue}" ] && [ "${SCAN_RC}" = 0 ]; then
             # close only after a complete scan: a failed scan proves nothing about the images it missed
             gh issue close "${issue}" --repo "${GITHUB_REPOSITORY}" --reason completed \
-              --comment "Clean nightly scan of ${TAG}: no fixable CRITICAL or HIGH CVEs."
+              --comment "Clean nightly check of ${TAG}: all signatures verify, no fixable CRITICAL or HIGH CVEs."
           fi
 
       - name: Fail on scan errors

@@ -35,14 +35,17 @@
 [ cron ]     supercronic runs bin/magento cron:run every minute
 ```
 
-- **Networks:** `frontend` (web, cache, search, queue) and `backend` (database). MariaDB is only on `backend` and published on `127.0.0.1` only.
+- **Networks:** `frontend` (web, cache, search, queue) and `backend` (database). MariaDB is only on `backend` and not published on the host.
 - **Code layout:** releases with a `current` symlink, same pattern as zero-downtime deploys:
   ```
   /opt/BRAND/
-  ├── docker/                       this repository + .env
+  ├── stack/                        stack releases of magenx-deputy-go
+  │   ├── releases/vX.Y.Z/          signed stack bundle: compose files, .env, lock file
+  │   ├── current -> releases/vX.Y.Z
+  │   └── shared/                   .env.customer, custom/, .env.secrets (deputy-stack.yaml)
   └── magento/
-      ├── releases/YYYYMMDDHHMM/    magento code (one folder per release)
-      ├── public/current -> ../releases/YYYYMMDDHHMM
+      ├── releases/<tag>/           magento code (one folder per release)
+      ├── public/current -> ../releases/<tag>
       └── shared/                   persistent data, survives releases
           ├── var/
           └── pub/media/
@@ -59,117 +62,110 @@ More details: [SECURITY-AND-FOLDERS.md](SECURITY-AND-FOLDERS.md)
 
 ### Requirements
 - Fresh Linux host: Debian 12/13 or Ubuntu 22/24, root access.
-- [Docker Hub](https://hub.docker.com/) account with a Personal Access Token (for `dhi.io` hardened images).
-- [Magento Marketplace](https://commercemarketplace.adobe.com/customer/accessKeys/) access keys (for `repo.magento.com`).
+- The stack bundle and images of a release of this repository (or the provider's platform fork) in ghcr.io, see [Build, test and release images](#package-build-test-and-release-images) and [Automatic deploys with magenx-deputy-go](#automatic-deploys-with-magenx-deputy-go).
+- The shop's Magento releases in ghcr.io (`deploy.oci_repository` of magenx-deputy-go, built by the shop repository's own pipeline), with the stack's `php/config/cli/env.php` committed as `app/etc/env.php`.
+- A classic GitHub PAT with `read:packages` only, for a user that can read both packages.
 - Domain name, and a load balancer / proxy in front for TLS.
+
+The server never builds an image, clones a repository or logs in to `dhi.io`: [magenx-deputy-go](https://github.com/magenxcommerce/magenx-deputy-go) deploys the signed stack bundle and the Magento releases from the registry and keeps following their tags.
 
 <br />
 
 ### Step 1. Bootstrap host with `docker.sh`
-> replace `BRAND` with your brand name, e.g. `magenx`. It becomes the project name, users, paths, DB name, queue vhost and search index prefix.
+> `BRAND` is the platform name of the stack's master `.env` (`BRAND`), e.g. `magento`. It names `/opt/BRAND`, the compose project, the database, users, queue vhost and search index prefix.
 ```
-curl -Lo docker.sh https://raw.githubusercontent.com/magenx/Magento-2-docker-configuration/main/docker.sh && . docker.sh BRAND
+curl -fLo docker.sh https://raw.githubusercontent.com/magenx/Magento-2-docker-configuration/main/docker.sh
+REGISTRY_PASSWORD=<PAT> TUNNEL_TOKEN=<token> bash docker.sh BRAND --domain shop.example.com \
+  --stack-repository ghcr.io/<provider>/magento-stack --code-repository ghcr.io/<owner>/<shop>-release \
+  --registry-user <github user> --leader --install
 ```
-```
-curl -LO magenx.sh/docker.sh && . docker.sh BRAND
-```
-Options: `--env ENV` for a server of another environment, e.g. `--env staging` (see [Environments](#environments)), `--non-interactive` for cloud-init and other unattended installs (accepts the terms, opens no editor, keeps old config files on apt upgrade).
+Options:
+- `--install`: new shop, the first code deploy runs `setup:install` on the empty database. Leave it out to move an existing shop here (Step 2).
+- `--leader`: this server runs the database step and `cache:flush` of code deploys, one server per environment.
+- `--env ENV`: a server of another environment, e.g. `--env staging` (see [Environments](#environments)): follows code tag `ENV` and loads the committed `.env.ENV`.
+- `--stack-tag TAG`: the stack tag to follow (default `production`), e.g. `canary`.
+- `--customer DIR`: copy `.env.customer` and `custom/` of a checkout of the customer's repository to the server.
+- `--cosign-key FILE` or `--source URL`: the release workflow's public key, by default `cosign/cosign.pub` of this repository; `--source` is the raw base URL of a fork.
+- `--listen ADDR`: deputy `POST /check` and `GET /status` (default `127.0.0.1:8082`).
+- `--non-interactive`: for cloud-init and other unattended installs (accepts the terms, keeps old config files on apt upgrade).
+- `TUNNEL_TOKEN`: the Cloudflare Tunnel token, see [Private admin access](#lock-private-admin-access-cloudflare). Without one cloudflared is not deployed.
 
 What the script does, in order:
 1. Asks you to agree to the terms (not with `--non-interactive`).
-2. Writes `/etc/docker/daemon.json` with `"userns-remap": "default"`.
-3. Adds the official Docker apt repo, upgrades the system and installs `docker-ce`, `buildx`, `compose` plugin, plus `git vim screen syslog-ng-core ufw apache2-utils acl`.
-4. Adds alias `doco='docker compose'` to `~/.bashrc` and makes `~/.bash_profile` source `~/.bashrc` for login shells.
-5. Clones this repository into `/opt/BRAND/docker` and moves you there.
-6. Copies `.env.template` to `.env` (unless the repository has a committed `.env`) and `.env.secrets.template` to `.env.secrets`. Adds `export STACK_ENV=ENV` and `export COMPOSE_ENV_FILES=.env[,.env.ENV],.env.secrets` to `~/.bashrc`, so compose loads the env files in every shell (`screen`, `su` without `-` too). Then **opens them in `vim`** (see Step 2).
-7. `scripts/random_generator.sh` appends random passwords for all services, plus a random admin path and profiler key, to `.env.secrets`.
-8. `scripts/web_directory.sh` creates the `/opt/BRAND/magento` release layout, first release folder and `current` symlink, sets owner `165532`, permissions and ACL.
-9. Tightens permissions on `/opt/BRAND/docker`, sets `.env.secrets` to `600` and raises kernel key limits (`/etc/sysctl.d/99-docker-maxkeys.conf`).
+2. Writes `/etc/docker/daemon.json` with `"userns-remap": "default"` when it has none, and stops if an existing file lacks it.
+3. Adds the official Docker apt repo, upgrades the system and installs `docker-ce`, `buildx`, `compose` plugin, plus `syslog-ng-core acl curl vim screen`. Raises kernel key limits (`/etc/sysctl.d/99-docker-maxkeys.conf`).
+4. Installs cosign, cachetool and magenx-deputy-go with `scripts/install_tools.sh` (pinned versions, sha256 checked) and the cosign public key as `/etc/magenx-deputy-go/cosign.pub`.
+5. Seeds the server files in `/opt/BRAND/stack/shared`: `--customer` files, `DOMAIN` in `.env.customer`, `TUNNEL_TOKEN` in `.env.secrets`. Existing files are kept.
+6. Until the first Magento release, `/opt/BRAND/magento/public/current` points at an empty placeholder release, so php-fpm and cron start.
+7. Writes `/etc/magenx-deputy-go/config.yaml`, `/etc/magenx-deputy-go/env` (`REGISTRY_PASSWORD`, `IS_LEADER`, mode 600) and the `magenx-deputy-go` systemd unit. Adds alias `doco='magenx-deputy-go compose --'` (docker compose of the deployed stack, from any folder), `STACK_ENV`, `COMPOSE_ENV_FILES` and `COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml` to `~/.bashrc`.
+8. `magenx-deputy-go bootstrap -skip-code` deploys the stack tag to `/opt/BRAND/stack/releases/vX.Y.Z` and links it as `/opt/BRAND/stack/current`. The bundle's `deputy-stack.yaml` creates what is missing:
+   - `.env.customer` and `custom/` from their templates, `custom/` with an ACL for the container user (host UID `165532`, userns-remap);
+   - `.env.secrets` with random passwords for MariaDB, Valkey and RabbitMQ, the admin path, profiler key, varnish secret, `CRYPT_KEY` and `GRAPHQL_ID_SALT`. A key that is missing or empty is generated, an existing value is never changed;
+   - the `/opt/BRAND/magento` folders (`releases`, `public`, `shared/var`, `shared/pub/media`) with owner `165532`, modes and ACLs.
+
+   Then deputy checks the bundle and image signatures, pulls and starts the stack (`up --wait`).
+9. With `--install`, or once the server has a Magento release, starts the deputy service: it deploys the Magento release of code tag `ENV` (Step 3). Otherwise it only enables it.
+
+`docker.sh` is safe to run again, e.g. to add `--install` or a `TUNNEL_TOKEN`: it keeps `daemon.json`, the secrets and customer files, and rewrites the deputy config.
 
 > [!WARNING]
-> `scripts/random_generator.sh` deletes everything below `## generated passwords for services` in `.env.secrets` and writes new values.  
-> Do not re-run it after deployment, or your services and database credentials will no longer match.
+> `.env.secrets` (`/opt/BRAND/stack/shared/.env.secrets`) is the only copy of the server's passwords and `CRYPT_KEY`. Back it up off the server: without `CRYPT_KEY` Magento cannot decrypt its stored config values. Never commit it unencrypted.
 
 <br />
 
-### Step 2. Edit `.env` and `.env.secrets`
-`vim` opens both during Step 1 (`:n` for the next file). Settings go in `.env`, secrets in `.env.secrets`.  
-`.env.secrets` is in `.gitignore`. Keep it out of git or commit it encrypted, and back it up off the server: without `CRYPT_KEY` Magento cannot decrypt its stored config values.  
-Required values:
+### Step 2. Customer settings, or an existing shop
+Server files are in `/opt/BRAND/stack/shared`, linked into every stack release. Deputy creates them once and never overwrites them:
 
-| Variable | What to set |
+| File | What to set |
 |---|---|
-| `BRAND` | same brand name you passed to `docker.sh` |
-| `DOMAIN` | shop domain, e.g. `domain.com` |
-| `HOST_PRIVATE_IP` / `HOST_PRIVATE_PORT` | host IP:port where varnish listens (your load balancer target) |
-| `COMPOSER_AUTH` | `.env.secrets`: your own `repo.magento.com` keys |
-| `TUNNEL_TOKEN` | `.env.secrets`: Cloudflare Tunnel token for the private admin hostname, see [Private admin access](#lock-private-admin-access-cloudflare) |
-| `CRYPT_KEY` / `GRAPHQL_ID_SALT` | `.env.secrets`: Magento keys (set before install, keep secret) |
-| `TIMEZONE` | e.g. `Europe/Berlin` |
+| `.env.customer` | `DOMAIN` (set by `--domain`), `TIMEZONE`, `HOST_PRIVATE_IP` / `HOST_PRIVATE_PORT` (where varnish listens, your load balancer target), memory sizes (`VALKEY_*_SIZE`, `VARNISH_SIZE`, `OPENSEARCH_XMS/XMX`) |
+| `custom/php.ini`, `custom/varnish.vcl` | php settings and optional extensions, VCL included by `default.vcl`, see [Platform images](#platform-images) |
+| `.env.secrets` | `COMPOSER_AUTH` (`repo.magento.com` keys, only for composer on the server), `TUNNEL_TOKEN`; generated passwords and keys |
 
-Optional: memory sizes (`VALKEY_*_SIZE`, `VARNISH_SIZE`, `OPENSEARCH_XMS/XMX`), `PHP_EXTENSION`, `PIE_MODULES`, PHP 8.4 / 8.5 image block, imgproxy settings, `COMPOSE_PROFILES="adminer"` for the MariaDB web UI.  
-After Step 1 finishes, check the generated passwords at the end of `.env.secrets`.  
-Compose stops with `missing, load .env.secrets` if it runs without the secrets file.
+After a change, apply it from the deployed stack:
+```
+cd /opt/BRAND/stack/current
+doco up -d --no-build        # .env.customer, .env.secrets
+doco restart php cron varnish # custom/
+```
+`.env.customer` cannot set a value built into the images: `scripts/check_env_overrides.sh` stops the stack deploy.
+
+**Existing shop** (without `--install`): import before the first code deploy, then start deputy.
+1. Set the shop's `CRYPT_KEY` in `.env.secrets` (and `GRAPHQL_ID_SALT` if it has one), then `doco up -d --no-build`.
+2. Import the database dump (see [Daily operations](#gear-daily-operations)) and copy `pub/media` to `/opt/BRAND/magento/shared/pub/media` (owner `165532`).
+3. `systemctl start magenx-deputy-go`.
 
 <br />
 
-### Step 3. Login to hardened images registry
-Create a token: `https://app.docker.com/accounts/<YOUR DOCKERHUB USERNAME>/settings/personal-access-tokens`
+### Step 3. Magento releases
+Deputy deploys the Magento release of code tag `ENV` (the shop pipeline moves it) to `/opt/BRAND/magento/releases/<tag>`, links `var` and `pub/media` to `shared/`, and runs `scripts/magento_db.sh` of the deployed stack on the leader before it switches `public/current`:
+- the database has tables: `setup:upgrade --keep-generated` when `setup:db:status` reports changes;
+- the database is empty and the server was set up with `--install`: `setup:install` with the connections of `.env.secrets`, no admin user. The release's `app/etc/env.php` (the stack's `php/config/cli/env.php`, which reads the connections and keys from the container environment) is put back afterwards;
+- the database is empty otherwise: the deploy stops, import the database first (Step 2).
+
+Then `cache:flush`. Status and logs:
 ```
-docker login dhi.io
-Username: <YOUR DOCKERHUB USERNAME>
-Password: <PAT>
+curl -s http://127.0.0.1:8082/status
+journalctl -u magenx-deputy-go -f
+```
+New shop: create the admin user, then move the admin to the private hostname, see [Magento admin URL](#magento-admin-url). Until then the admin is on `https://DOMAIN/ADMIN_PATH` (`ADMIN_PATH` is in `.env.secrets`) for everyone, nginx does not filter the admin path.
+```
+cd /opt/BRAND/stack/current
+doco run --rm magento admin:user:create --admin-user=admin --admin-email=admin@DOMAIN --admin-firstname=Admin --admin-lastname=Admin
 ```
 
-<br />
-
-### Step 4. Build images and start containers
-Run all commands from `/opt/BRAND/docker`:
-```
-cd /opt/BRAND/docker
-doco up -d --build
-doco ps
-```
-What happens on build:
-- **php** image is built once with 3 targets: `php` (php-fpm), `magento` (CLI + composer + n98-magerun2), `cron` (supercronic). PHP extensions compiled from source, `lz4`, `igbinary`, `phpredis` via PIE.
-- **nginx** gets the `zstd` module compiled and configs rendered from `nginx/templates` with `envsubst`. Every server block in `sites-available` is enabled: the shop on `nginx:80` behind varnish, and the private admin vhost on `nginx:8081` for cloudflared.
+What runs, built by the release workflow:
+- **php** image with 3 targets: `php` (php-fpm), `magento` (CLI + composer + n98-magerun2), `cron` (supercronic). PHP extensions compiled from source, `lz4`, `igbinary`, `phpredis` via PIE.
+- **nginx** with the `zstd` module and its configs from `nginx/templates`, nothing rendered at build: per-customer values are rendered by compose at start. Every server block in `sites-available` is enabled: the shop on `nginx:80` behind varnish, and the private admin vhost on `nginx:8081` for cloudflared.
 - **cloudflared** is the Cloudflare Tunnel client on its hardened image, see [Private admin access](#lock-private-admin-access-cloudflare).
 - **adminer** (profile `adminer`) is the `adminer` target of the php image: php-fpm with the MySQL-only Adminer file.
-- **varnish** gets `vmod_dynamic` compiled.
-- **opensearch** gets `analysis-icu` and `analysis-phonetic` plugins and runs without the security plugin: no TLS certificates, users or passwords. It holds the Magento catalog index only (rebuilt by `indexer:reindex`) and is on the `backend` network, reachable by php, magento, cron and adminer only, which hold the MariaDB password anyway. On a server installed with an OpenSearch login, turn it off in Magento after the update:
+- **varnish** with `vmod_dynamic`.
+- **opensearch** with `analysis-icu` and `analysis-phonetic` plugins, without the security plugin: no TLS certificates, users or passwords. It holds the Magento catalog index only (rebuilt by `indexer:reindex`) and is on the `backend` network, reachable by php, magento, cron and adminer only, which hold the MariaDB password anyway. On a server installed with an OpenSearch login, turn it off in Magento after the update:
   ```
   doco run --rm magento config:set catalog/search/opensearch_enable_auth 0
   doco run --rm magento cache:flush
   ```
-- **valkey** builds 2 targets: `cache` (volatile, `allkeys-lru`) and `session` (RDB + AOF persistence, `noeviction`: a full session store fails new writes instead of logging shoppers out, so size `VALKEY_SESSION_SIZE` with headroom).
-
-Watch startup, wait for all health checks to show `healthy`:
-```
-tail -f /var/log/syslog
-doco logs -f
-```
-
-<br />
-
-### Step 5. Create service users
-```
-bash rabbitmq/create_user.sh     # delete guest, add vhost BRAND, set permissions
-```
-
-<br />
-
-### Step 6. Install Magento
-```
-bash scripts/install_magento.sh
-```
-What the script does:
-1. Removes the `test` database, creates the `BRAND` database and user in MariaDB with passwords from `.env.secrets`.
-2. `composer create-project` of `magento/project-community-edition` into the current release (`--no-install`).
-3. Adds `replace` rules from `php/config/cli/composer_replace` to `composer.json` to drop unused modules.
-4. `composer install`.
-5. Asks `Execute magento setup:install? [y/n]`. With `y` it installs Magento connected to mariadb, valkey `session` + `cache`, rabbitmq and opensearch, admin user `admin` with random password.
-
-> Save the admin password shown in the output. Then move the admin to the private hostname, see [Magento admin URL](#magento-admin-url). Do it right after the install: until then the admin is on `https://DOMAIN/ADMIN_PATH` (`ADMIN_PATH` is in `.env.secrets`) for everyone, nginx does not filter the admin path.
+- **valkey** with 2 targets: `cache` (volatile, `allkeys-lru`) and `session` (RDB + AOF persistence, `noeviction`: a full session store fails new writes instead of logging shoppers out, so size `VALKEY_SESSION_SIZE` with headroom).
 
 <br />
 
@@ -218,7 +214,7 @@ doco up -d --build nginx rabbitmq cloudflared adminer
 Admins:
 - Sign in once at the App Launcher (`https://<team>.cloudflareaccess.com`), which lists the applications each admin's policies allow, or open a tool's URL directly.
 - Add or remove: edit the Access group (or the emails in the policies), or the group in the login provider. Ongoing sessions: My Team > Users > Revoke.
-- Magento admin: `https://<private hostname>/<ADMIN_PATH>/` (`/` answers 404). RabbitMQ: `https://<private hostname>/rabbitmq/`, Adminer: `/mariadb/`. MariaDB from a desktop client: SSH tunnel to the published `127.0.0.1:3306`: `ssh -L 3306:127.0.0.1:3306 user@server`.
+- Magento admin: `https://<private hostname>/<ADMIN_PATH>/` (`/` answers 404). RabbitMQ: `https://<private hostname>/rabbitmq/`, Adminer: `/mariadb/`. MariaDB is not published on the host: use Adminer, or the client in its container: `. .env.secrets && doco exec -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb mariadb -uroot`.
 - If admin pages fail on blocked XHR requests, check Security > Events for challenges on the private hostname and add a WAF skip rule for it.
 
 > [!WARNING]
@@ -254,11 +250,12 @@ doco run --rm magento n98 --version
 doco exec -it php php -v
 doco exec -it php top
 . .env.secrets
-doco exec -it cache valkey-cli -h cache -p 6380 -a "$VALKEY_PASSWORD" info
+doco exec -it cache valkey-cli -h cache -p 6379 -a "$VALKEY_PASSWORD" info
 doco exec -it session valkey-cli -h session -p 6379 -a "$VALKEY_PASSWORD" ping
 doco exec -it nginx nginx -t
 ```
-- Credentials: all passwords are in `/opt/BRAND/docker/.env.secrets` (`MARIADB_ROOT_PASSWORD`, `MARIADB_PASSWORD`, `VALKEY_PASSWORD`, `RABBITMQ_PASSWORD`). OpenSearch has no login.
+- `doco` is `magenx-deputy-go compose --`: docker compose of the deployed stack (`/opt/BRAND/stack/current`) with its lock file and env files, from any folder. Run the commands below that read `.env.secrets` from `/opt/BRAND/stack/current`.
+- Credentials: all passwords are in `/opt/BRAND/stack/shared/.env.secrets` (`MARIADB_ROOT_PASSWORD`, `MARIADB_PASSWORD`, `VALKEY_PASSWORD`, `RABBITMQ_PASSWORD`). OpenSearch has no login.
 - Database shell:
 ```
 . .env.secrets && doco exec -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb mariadb -uroot
@@ -267,14 +264,14 @@ doco exec -it nginx nginx -t
 ```
 . .env.secrets && doco exec -T -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb mariadb -uroot BRAND < backup.sql
 ```
-- PHP OPcache of the running php-fpm (`opcache_get_status` / `opcache_reset` over FastCGI with [cachetool](https://github.com/gordalina/cachetool), installed by `docker.sh`; on an existing server run `bash scripts/install_tools.sh cachetool` once), e.g. after a release symlink switch. As root, from `/opt/BRAND/docker`:
+- PHP OPcache of the running php-fpm (`opcache_get_status` / `opcache_reset` over FastCGI with [cachetool](https://github.com/gordalina/cachetool), installed by `docker.sh`; on an existing server run `bash scripts/install_tools.sh cachetool` once), e.g. after a release symlink switch. As root, from `/opt/BRAND/stack/current`:
 ```
 bash scripts/opcache.sh opcache:status
 bash scripts/opcache.sh opcache:reset
 ```
-- Rebuild one service after config change:
+- Recreate one service after a change of `.env.customer` or `.env.secrets`:
 ```
-doco up -d --build nginx
+doco up -d --no-build nginx
 ```
 - Stop and remove containers (named volumes and `/opt/BRAND/magento` are kept):
 ```
@@ -290,12 +287,13 @@ For a per-customer repository: images are built in GitHub Actions, pushed to `gh
 2. `scripts/image_fingerprint.sh` hashes the inputs of each image: build args the Dockerfile declares (incl. base image digests), target, build context files and build secret. Images are tagged `ghcr.io/<owner>/BRAND-<service>:<fingerprint>`. A tag that already exists is reused, only changed images are built, with `docker buildx bake` from `docker-compose.yml` and a registry layer cache (`:buildcache`).
 3. Scans the changed images with [Trivy](https://trivy.dev) (`scripts/scan_images.sh`, vulnerabilities only). A CRITICAL or HIGH CVE that has a fixed version fails the build, CVEs without a fix are listed in the job summary.
 4. Starts the stack with `docker-compose.ci.yml` (json-file logging, varnish and the private admin vhost on localhost), waits for all health checks, checks php extensions, composer, `nginx -t` and `cloudflared version`, then the private admin vhost: `/` answers 404, `/rabbitmq/` the RabbitMQ UI and `/mariadb/` the Adminer login page. Generates an SPDX SBOM of every image with [Syft](https://github.com/anchore/syft).
-5. Pushes the new images and tags all 12 (`adminer` included, whatever `COMPOSE_PROFILES` says) with the release version as well (`BRAND-<service>:X.Y.Z`, same digest as the fingerprint tag). Attaches `docker-compose.release.yml` with the digests of all images and `sbom.tar.gz` (one SPDX file per image) to the draft release. Unchanged images keep their digest, so the server does not recreate those containers.
-6. Publishes the release.
+5. Pushes the new images and tags all 12 (`adminer` included, whatever `COMPOSE_PROFILES` says) with the release version as well (`BRAND-<service>:X.Y.Z`, same digest as the fingerprint tag). Signs every image digest with [cosign](https://github.com/sigstore/cosign) and attaches its SBOM as a signed attestation; digests that already verify are skipped. Attaches `docker-compose.release.yml` with the digests of all images and `sbom.tar.gz` (one SPDX file per image) to the draft release. Unchanged images keep their digest, so the server does not recreate those containers.
+6. With variable `DEPUTY_OCI_REPOSITORY`: pushes and signs the stack bundle for [magenx-deputy-go](#automatic-deploys-with-magenx-deputy-go).
+7. Publishes the release, then moves the stack bundle tag (with `DEPUTY_OCI_REPOSITORY`).
 
 `.github/workflows/build-test.yml` runs on every pull request (and by hand): it builds all 12 images from `.env.template` with placeholder values (`BRAND=ci`, `DOMAIN=ci.example.com`, local image refs, generated passwords), then runs steps 3 and 4. Nothing is pushed. It needs only the `DHI_USER` / `DHI_PAT` secrets, no `.env` and no `BUILD_IMAGES`. Pull requests from forks get no secrets and are skipped.
 
-`.github/workflows/image-scan.yml` scans the images of the latest release every night for CVEs published since the release. Findings go into one open issue with label `image-cve`, which is updated and commented when they change and closed on a clean run.
+`.github/workflows/image-scan.yml` runs every night on the images of the latest release: checks the signatures and SBOM attestations and scans for CVEs published since the release. Findings go into one open issue with label `image-cve`, which is updated and commented when they change and closed on a clean run.
 
 Repository setup:
 - Commit `.env` with the shop settings. `nginx/templates` is in the repository: edit it there. Never commit `.env.secrets` unencrypted.
@@ -304,42 +302,145 @@ Repository setup:
 - Variable `BUILD_EPOCH` (optional, default `0`): bump it to rebuild all images on the next release. The fingerprint does not see unpinned downloads during the build (apt packages, n98-magerun2).
 - Secrets `DHI_USER`, `DHI_PAT`: `dhi.io` login.
 - No secret is built into the images: the release workflow generates throwaway passwords for its test run. A `BUILD_SECRETS` secret from an earlier release is no longer read and can be deleted.
+- cosign key pair, once per repository (cosign from `bash scripts/install_tools.sh cosign`):
+  ```
+  cosign generate-key-pair
+  ```
+  Commit `cosign.pub` as `cosign/cosign.pub`. Store the content of `cosign.key` as secret `COSIGN_PRIVATE_KEY` and its password as secret `COSIGN_PASSWORD`, then delete `cosign.key`. The release stops before the build without them. Signatures are not written to the public Sigstore transparency log (`cosign/signing-config.json`): the key alone proves an image came from this workflow. To rotate, generate a new pair, replace both; the next release re-signs all images.
 - Settings > Actions > General: allow GitHub Actions to create pull requests (release-please).
 - Settings > General > Releases: enable release immutability, so a published release and its lock file cannot change.
 
 ### Environments
-The images are built once from `.env` and run in every environment (production, staging, ...). What differs per environment is read when the containers start:
+The images are built once from the master `.env` and run for every customer and environment (production, staging, ...). What differs per customer or environment is read when the containers start:
 
 | File | Committed | Loaded on |
 |---|---|---|
-| `.env` | yes | every server, the production settings |
-| `.env.staging` | yes | staging servers, after `.env`: only the values that differ, e.g. `DOMAIN` |
+| `.env` | yes, platform or shop repository | every server: the master settings, the images are built from it |
+| `.env.customer` | no, the customer's own repository | every server of the customer, after `.env`: only the values that differ, e.g. `DOMAIN` |
+| `.env.staging` | yes | staging servers, after `.env.customer`: only the values that differ, e.g. `DOMAIN` |
 | `.env.secrets` | no | every server, its own passwords |
+| `custom/php.ini`, `custom/varnish.vcl` | no, the customer's own repository | every server of the customer, mounted read-only |
 
-`STACK_ENV` (default `production`) names the server's environment. `docker.sh BRAND --env staging` writes `STACK_ENV=staging` and `COMPOSE_ENV_FILES=.env,.env.staging,.env.secrets` to `~/.bashrc`: compose reads the files in that order and a later file wins. The scripts that source `.env` (`install_magento.sh`, `web_directory.sh`, `opensearch/os`, `rabbitmq/create_user.sh`, `opcache.sh`) load `.env.ENV` after it too.
+`STACK_ENV` (default `production`) names the server's environment. `docker.sh BRAND --env staging` writes `STACK_ENV=staging` and `COMPOSE_ENV_FILES=.env,.env.customer,.env.staging,.env.secrets` to `~/.bashrc`: compose reads the files in that order and a later file wins. Deputy loads the same files (`stack.env_files`), and so do the scripts that source `.env` (`opensearch/os`, `rabbitmq/create_user.sh`, `opcache.sh`).
 
-- `DOMAIN`, `MAGENTO_ROOT_PATH`, `CURRENT_SYMLINK`, `ADMIN_PATH` and `PROFILER` are not built into the nginx, php, magento and cron images. For nginx, compose renders `server_name`, the shop domain, the CORS origin and the store code maps from `DOMAIN`, the document root from `MAGENTO_ROOT_PATH`/`CURRENT_SYMLINK`, and the profiler map keys from `PROFILER` at `up` (`configs` in `docker-compose.yml`, Docker Compose 2.23.1 or later). Compose cannot copy configs into a read-only container, so the one-shot service `nginx-runtime` (the nginx image, `nginx -v`) receives them in the `nginx-runtime` volume and exits (`Exited (0)` in `doco ps -a` is expected); nginx mounts that volume read-only at `/etc/nginx/runtime/` and has no shell. A changed value recreates both on the next `up`, no rebuild. php-fpm reads `MAGENTO_ROOT_PATH` and `CURRENT_SYMLINK` from its environment in `php-fpm.conf` and `www.conf` (`${VAR}`), cron through `/bin/sh` in `/etc/crontab`, varnish `DOMAIN` and `PROFILER`, Magento (`app/etc/env.php`) `ADMIN_PATH`, which nginx does not use.
-- A value built into an image (an `ARG` of a Dockerfile: `TIMEZONE`, `PHP_FPM`, ...) is the same in every environment. `scripts/check_env_overrides.sh` fails the release when `.env.staging` sets one.
+- `DOMAIN`, `MAGENTO_ROOT_PATH`, `CURRENT_SYMLINK`, `ADMIN_PATH`, `PROFILER`, `TIMEZONE`, `VARNISH_SECRET`, `custom/php.ini` and `custom/varnish.vcl` are not built into any image. For nginx, compose renders `server_name`, the shop domain, the CORS origin and the store code maps from `DOMAIN`, the document root from `MAGENTO_ROOT_PATH`/`CURRENT_SYMLINK`, and the profiler map keys from `PROFILER` at `up` (`configs` in `docker-compose.yml`, Docker Compose 2.23.1 or later). Compose cannot copy configs into a read-only container, so the one-shot service `runtime-config` (the nginx image, `nginx -v`) receives them, and the varnish secret, in the `nginx-runtime` and `varnish-runtime` volumes and exits (`Exited (0)` in `doco ps -a` is expected); nginx and varnish mount those volumes read-only and have no shell. It runs again on every `up`; a changed value recreates the containers that read it, no rebuild. `custom/php.ini` and `custom/varnish.vcl` are read-only bind mounts: after a change, `doco restart php cron varnish`. php-fpm reads `MAGENTO_ROOT_PATH`, `CURRENT_SYMLINK` and `TIMEZONE` from its environment in `php-fpm.conf` and `www.conf` (`${VAR}`), php `TIMEZONE` in its ini files, cron through `/bin/sh` in `/etc/crontab`, varnish `DOMAIN` and `PROFILER`, Magento (`app/etc/env.php`) `ADMIN_PATH`, which nginx does not use. The nginx, php, magento, cron, adminer and varnish images ship `/usr/share/zoneinfo`, compose sets `TZ` from `TIMEZONE`.
+- A value built into an image (an `ARG` of a Dockerfile: `PHP_EXTENSION`, `PIE_MODULES`, ...) and `BRAND`, `IMAGE_REGISTRY`, `IMAGE_TAG`, which name the images, are the same for every customer and environment. `scripts/check_env_overrides.sh` fails the release and the stack deploy (deputy `pre_up_commands`) when `.env.customer` or `.env.staging` sets one.
 - Outside this repository: point the staging host name at the staging server or load balancer, and set Magento's base URLs on the staging database to it.
 - New environment: commit `.env.ENV`, then `docker.sh BRAND --env ENV` on its servers.
 
-Deploy a release on the server (`.env` and `.env.secrets` stay on the server, `docker login ghcr.io` with a classic PAT with `read:packages`):
+Deploy a release on a server by hand, without deputy (`.env.customer` and `.env.secrets` stay on the server, `docker login ghcr.io` with a classic PAT with `read:packages`):
 ```
 gh release download vX.Y.Z -p docker-compose.release.yml --clobber
-doco -f docker-compose.yml -f docker-compose.release.yml pull
-doco -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
+bash scripts/verify_release.sh docker-compose.release.yml
+docker compose -f docker-compose.yml -f docker-compose.release.yml pull
+docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
 ```
 Roll back: download the lock file of the previous release and run the same commands.
+`scripts/verify_release.sh` checks every image digest against `cosign/cosign.pub` and stops with a list of the images that fail; do not pull then. `docker.sh` installs cosign, on an existing server run `bash scripts/install_tools.sh cosign` once.
 
 A CVE scan fails a release or opens the `image-cve` issue:
 - update the base image digest or the package; for unpinned apt packages bump `BUILD_EPOCH`
 - if the fix cannot be taken yet or the package is not used at runtime, add the CVE id to `.trivyignore` with the image, the reason and a review date
 
-Which images contain a library, e.g. after a new CVE: download the SBOMs of the release and search them:
+Which images contain a library, e.g. after a new CVE: download `sbom.tar.gz` from the release and search it, or read the SBOM attestation of an image:
 ```
 gh release download vX.Y.Z -p sbom.tar.gz && tar -xzf sbom.tar.gz
 jq -r '.packages[] | "\(.name) \(.versionInfo)"' php.spdx.json | grep -i openssl
+cosign verify-attestation --key cosign/cosign.pub --insecure-ignore-tlog=true --type spdxjson <image@digest> | jq -r .payload | base64 -d | jq .predicate
 ```
+
+### Automatic deploys with magenx-deputy-go
+[magenx-deputy-go](https://github.com/magenxcommerce/magenx-deputy-go) (3.1.0 or later: stack manifest, `compose`) runs the deploy commands above for every release, from the OCI registry (ghcr.io). It follows a moving tag (watch): the release workflow moves it, and that is the deploy. There is no webhook and no deploy secret: the cosign signatures are the trust anchor.
+
+1. The `build` job packs the committed files of the release commit (`git archive`) plus `docker-compose.release.yml` into `stack_vX.Y.Z.tar.gz`. `.env.secrets`, `.env.customer` and `custom/` are never in the bundle. It pushes the bundle as the only layer of `<DEPUTY_OCI_REPOSITORY>:vX.Y.Z` (`crane append`, so the layer digest is the bundle sha256), annotated `org.opencontainers.image.version=vX.Y.Z`, and signs that manifest with the cosign key of the release workflow.
+2. After the release is published, the `publish` job moves the tag `DEPUTY_OCI_TAG` (default `production`) to the release. Deputy (watch) checks that tag every few minutes and deploys the new release. New servers deploy it at their first start (`magenx-deputy-go bootstrap`, or the watch).
+   - With variable `DEPUTY_URLS` (base URLs of the servers' deputy that the runners can reach, e.g. `http://10.1.0.4:8082`), the job asks each server to check now (`POST /check`). It waits until each server's `/status` reports the release, and fails when a server reports it as failed (`scripts/deputy_wait.sh`).
+3. Deputy downloads the bundle and checks its sha256 and signature. It applies the bundle's `deputy-stack.yaml` (server files, generated secrets, Magento folders), verifies every image with cosign, pulls, switches `/opt/BRAND/stack/current` to `releases/vX.Y.Z` and runs `up -d --no-build --wait`. If `up` or its health check fails, it starts the previous release again.
+
+Repository setup:
+- Variable `DEPUTY_OCI_REPOSITORY`, a ghcr.io repository such as `ghcr.io/<provider>/magento-stack`. The workflow logs in with `GITHUB_TOKEN` (`packages: write`). Optional `DEPUTY_OCI_TAG` (default `production`). An existing package needs write access for this repository (package settings, Manage Actions access).
+- Optional variable `DEPUTY_URLS`: base URLs of the servers' deputy, space or comma separated, for the check and wait after the tag moved.
+- Platform images: every customer server follows the same stack tag. For a staged rollout, give a few servers another tag (`watch.stack_tag: canary`) and move it first: `crane tag <DEPUTY_OCI_REPOSITORY>:vX.Y.Z canary`.
+
+`docker.sh` sets up the server (Step 1). The stack part of the `/etc/magenx-deputy-go/config.yaml` it writes:
+```yaml
+oci:
+  username: <github user>                  # classic PAT with read:packages in REGISTRY_PASSWORD
+stack:
+  enabled: true
+  oci_repository: ghcr.io/<provider>/magento-stack
+  dir: /opt/BRAND/stack
+  shared_dir: /opt/BRAND/stack/shared      # server files of deputy-stack.yaml, linked into every release
+  manifest_roots: [/opt/BRAND]             # deputy-stack.yaml dirs may only be created below these
+  project_name: BRAND                      # COMPOSE_PROJECT_NAME of .env: takes over the running containers
+  env_files: [.env, .env.customer, .env.secrets]   # staging: [.env, .env.customer, .env.staging, .env.secrets]
+  cosign_public_key: /etc/magenx-deputy-go/cosign.pub
+  registry_username: <github user>
+  exclude_services: [magento, cloudflared] # cloudflared: only with a tunnel token in .env.secrets
+  profiles: []                             # e.g. [adminer]: deputy does not read COMPOSE_PROFILES
+  pre_up_commands: ["bash scripts/check_env_overrides.sh"]
+  confirm_services: [mariadb, opensearch]
+```
+- `cosign/cosign.pub` copied to `stack.cosign_public_key`: deputy never takes the key from the bundle it checks.
+- Registry login for the pulls: `stack.registry_username` with the PAT in `REGISTRY_PASSWORD` in `/etc/magenx-deputy-go/env`, or `docker login ghcr.io` once. One read-only PAT per server, for a user that can read the platform packages (and the customer's code package, `deploy.oci_repository`).
+- `deputy-stack.yaml` in the bundle lists what the stack needs on a server: the customer files and `.env.secrets` (in `stack.shared_dir`, linked into every release), the keys to generate, and the Magento folders with owner, mode and ACL. Deputy creates what is missing on every stack deploy and never overwrites a server file or a secret value. Compose resolves `./custom/php.ini` through the link, so the bind mounts work unchanged. Deputy does not fetch the customer repository: update `.env.customer` and `custom/` in `/opt/BRAND/stack/shared` (or `docker.sh --customer` on a new server), then `doco restart php cron varnish` from `/opt/BRAND/stack/current`.
+- Code deploys (`deploy` in the config): `scripts/magento_db.sh` of the deployed stack is the leader's `pre_switch_commands`, see Step 3.
+- `pre_up_commands` run in the new release before `up`: `check_env_overrides.sh` stops a release whose `.env.customer` or `.env.staging` sets a value built into the images.
+- `confirm_services: [mariadb, opensearch]`: the watch does not deploy a new image of these. The stack deploy fails with `needs confirmation`, and `GET /status` shows the release in `stack.failed_version`. Take a backup, then confirm on the server and restart the service. The restart clears the failed state: the release is now current, so nothing is deployed again.
+  ```
+  magenx-deputy-go bootstrap -skip-code -stack-tag production -confirm mariadb
+  systemctl restart magenx-deputy-go
+  ```
+- One-off commands on the deployed release: `magenx-deputy-go compose run --rm magento cache:flush` (`doco run --rm magento cache:flush`). It adds the project, the lock file (`.env` has `IMAGE_TAG="local"`), the env files and profiles of the stack deploys; the code deploy commands use it too.
+- Server installed with an older `docker.sh` (a clone in `/opt/BRAND/docker`): move `.env.customer`, `custom/` and `.env.secrets` to `/opt/BRAND/stack/shared`, then run the new `docker.sh` without `--install`. Do not run `doco up` in `/opt/BRAND/docker` afterwards: that clone is not updated, and it would start its older compose files under the same project name.
+
+### Platform images
+One provider builds one image set from one master `.env` and runs it for many customers. No customer value is built into an image, so every customer runs the same images. Customers differ only in files read at start, which the provider never builds:
+
+| Customer file | What it holds |
+|---|---|
+| `.env.customer` | `DOMAIN`, `TIMEZONE`, `HOST_PRIVATE_IP` / `HOST_PRIVATE_PORT`, sizes, `COMPOSE_PROFILES`: overrides of the master `.env` |
+| `custom/php.ini` | php settings and extensions to load, `extension=imagick`, read last by php, magento and cron (`conf.d/zzz-runtime.ini`) |
+| `custom/varnish.vcl` | VCL included by `default.vcl` before its own subroutines: a `sub vcl_recv` there runs first |
+| `.env.secrets` | passwords and keys of the server, generated by deputy from `deputy-stack.yaml` |
+
+**Platform repository** (the provider's fork of this repository, built by `release.yml`):
+- Master `.env` committed with `BRAND` set to the platform name, any name, e.g. `magento`. Images are `ghcr.io/<provider>/magento-<service>`. On every customer server `BRAND` also names `/opt/magento`, the database, users, queue vhost and cache prefixes. They are the same on every server and never meet each other.
+- Everything built into the images is the same for every customer: base images, `PHP_EXTENSION`, `PIE_MODULES`, `nginx/templates` and the varnish `default.vcl`.
+- `PHP_EXTENSION_OPTIONAL`, `PIE_MODULES_OPTIONAL` and `PHP_BUILD_PACKAGES`: extensions any customer may need. They are built into the php, magento and cron images but not loaded. A customer loads one with `extension=NAME` in `custom/php.ini`, or `zend_extension=NAME` for a Zend extension such as xdebug. Keep this list to what customers ask for: every extension in it is scanned and patched, loaded or not.
+- `.env.customer` and `custom/` are in `.gitignore`: the platform repository holds no customer.
+
+**Customer repository** (one per customer, no Dockerfiles): `.env.customer`, optional `.env.ENV`, `custom/php.ini`, `custom/varnish.vcl`. Start from `.env.customer.template` and `custom.template/`.
+
+**Customer server** (`/opt/magento/stack`): `docker.sh magento --customer <checkout of the customer repository> ...` (Step 1), deputy follows the platform's stack tag.
+- `scripts/check_env_overrides.sh` (deputy `pre_up_commands`): `.env.customer` cannot set a value built into the images or `BRAND`, `IMAGE_REGISTRY`, `IMAGE_TAG`.
+- `custom/` is readable by the containers through an ACL for host UID `165532` (userns-remap), set by deputy from `deputy-stack.yaml` on every stack deploy. Its default entries cover files added or replaced later (editors, copies).
+- A missing `custom/php.ini` or `custom/varnish.vcl` stops the container (`bind source path does not exist`), and docker creates no empty directory in its place.
+- After a change to `custom/`: `doco restart php cron varnish`. Check the VCL with `doco exec varnish varnishadm vcl.list`. A compile error stops varnish, and `doco logs varnish` shows it.
+- The server pulls the platform images and needs read access to the platform packages (PAT with `read:packages`). It does not log in to `dhi.io`.
+- Deploys: [magenx-deputy-go](#automatic-deploys-with-magenx-deputy-go) follows the platform's stack tag. By hand, with the platform release's lock file:
+  ```
+  gh release download vX.Y.Z -R <provider>/<platform-repo> -p docker-compose.release.yml --clobber
+  bash scripts/verify_release.sh docker-compose.release.yml
+  docker compose -f docker-compose.yml -f docker-compose.release.yml pull
+  docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
+  ```
+
+**A customer needs something the platform images do not have** (an extension outside the optional list, a patched module): give that customer a small overlay image `FROM ghcr.io/<provider>/magento-php:X.Y.Z` in their customer repository, and rebuild it when the platform tag changes. Do not fork the platform Dockerfiles per customer.
+
+**Upgrading a server installed before platform images:**
+1. `.env.secrets` has no `VARNISH_SECRET`. Compose stops with `environment variable "VARNISH_SECRET" required by secret`. Deputy generates it on the next stack deploy (`deputy-stack.yaml`), and keeps every other password. By hand:
+   ```
+   echo "VARNISH_SECRET=$(head -c 500 /dev/urandom | tr -dc 'a-zA-Z0-9' | fold -w 40 | head -n 1)" >> .env.secrets
+   ```
+2. Customer files: deputy creates `.env.customer` and `custom/` from the templates when missing. Every line of the new `.env.customer` is a comment, so the server keeps the settings of its `.env`.
+3. The one-shot `nginx-runtime` is now `runtime-config`. Remove the old container with `doco up -d --remove-orphans`.
+4. The valkey cache listens on `cache:6379`, no longer `6380`. Magento's `app/etc/env.php` still has the old port: set it, then flush the cache (it is volatile, nothing is lost):
+   ```
+   doco run --rm magento setup:config:set --cache-backend-redis-port=6379 -n
+   doco run --rm magento cache:flush
+   ```
+5. The port variables (`NGINX_PORT`, `VARNISH_PORT`, `MARIADB_PORT`, `VALKEY_*_PORT`, `RABBITMQ_*PORT`, `OPENSEARCH_PORT`, `IMGPROXY_PORT`, `IMGPROXY_BIND`, `PHP_FPM*`, `RESOLVER`) are gone: the ports are fixed (see [SECURITY-AND-FOLDERS.md](SECURITY-AND-FOLDERS.md)). Old lines in `.env` are ignored.
 
 <br />
 

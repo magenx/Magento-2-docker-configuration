@@ -1,0 +1,74 @@
+# What this stack needs on a server besides the stack bundle. magenx-deputy-go applies it on every stack deploy,
+# before the pull: it creates what is missing and corrects owner, mode and ACL, and never overwrites a server file
+# or a secret. See README, magenx-deputy-go, and "Stack manifest" in the magenx-deputy-go README.
+#
+# 165532 is the host uid of the container user: DHI_STACK_UID (65532) under userns-remap (+100000).
+version: 1
+
+# Customer files, kept in /opt/BRAND/stack/shared and linked into every release. Copied from the templates
+# when missing, never overwritten: the provider or the customer's repository updates them on the server.
+files:
+  - path: .env.customer
+    template: .env.customer.template
+  # custom/php.ini and custom/varnish.vcl, bind-mounted read-only into php, magento, cron and varnish
+  - path: custom
+    template: custom.template
+    mode: "0750"
+    acl: ["u:165532:rX"]
+
+# Passwords and keys of the server, generated once when missing or empty and never changed afterwards: the
+# database and queue keep the password they were created with. Set CRYPT_KEY before the first deploy when the
+# shop moves here from another server: its stored config values are encrypted with it.
+secrets:
+  file: .env.secrets
+  template: .env.secrets.template
+  generate:
+    - name: MARIADB_PASSWORD
+    - name: MARIADB_ROOT_PASSWORD
+    - name: VALKEY_PASSWORD
+    - name: RABBITMQ_PASSWORD
+    # Magento admin path, also behind the private admin hostname
+    - name: ADMIN_PATH
+      length: 16
+    # nginx and varnish profiler map key
+    - name: PROFILER
+      length: 16
+    # varnishd -S and varnishadm, copied into the varnish-runtime volume by runtime-config
+    - name: VARNISH_SECRET
+      length: 40
+    - name: CRYPT_KEY
+      charset: hex
+    - name: GRAPHQL_ID_SALT
+
+# The Magento folders that compose mounts. Docker would create a missing bind source owned by root, which the
+# container user cannot write. Owner, mode and ACL are set on each folder itself, never recursively.
+dirs:
+  - path: ${MAGENTO_ROOT_PATH}
+    owner: "1${DHI_STACK_UID}"
+    mode: "2750"
+  - path: ${MAGENTO_ROOT_PATH}/releases
+    owner: "1${DHI_STACK_UID}"
+    mode: "2750"
+  - path: ${MAGENTO_ROOT_PATH}/public
+    owner: "1${DHI_STACK_UID}"
+    mode: "2750"
+  - path: ${MAGENTO_ROOT_PATH}/shared
+    owner: "1${DHI_STACK_UID}"
+    mode: "2770"
+    acl: ["u:1${DHI_STACK_UID}:rwX"]
+  - path: ${MAGENTO_ROOT_PATH}/shared/var
+    owner: "1${DHI_STACK_UID}"
+    mode: "2770"
+    acl: ["u:1${DHI_STACK_UID}:rwX"]
+  - path: ${MAGENTO_ROOT_PATH}/shared/var/log
+    owner: "1${DHI_STACK_UID}"
+    mode: "2770"
+    acl: ["u:1${DHI_STACK_UID}:rwX"]
+  - path: ${MAGENTO_ROOT_PATH}/shared/var/tmp
+    owner: "1${DHI_STACK_UID}"
+    mode: "2770"
+    acl: ["u:1${DHI_STACK_UID}:rwX"]
+  - path: ${MAGENTO_ROOT_PATH}/shared/pub/media
+    owner: "1${DHI_STACK_UID}"
+    mode: "2770"
+    acl: ["u:1${DHI_STACK_UID}:rwX"]

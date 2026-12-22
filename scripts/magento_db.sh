@@ -1,0 +1,86 @@
+#!/bin/bash
+# The Magento database step of a code deploy. magenx-deputy-go runs it before the switch (pre_switch_commands, leader
+# only) while the old release still serves. COMPOSE is docker compose of the deployed stack, set by the deputy
+# config that docker.sh writes: "magenx-deputy-go compose -config FILE --". The release ships app/etc/env.php: the stack's
+# php/config/cli/env.php, which reads the connections and keys from the container environment.
+#   - the database has tables: setup:upgrade when setup:db:status reports changes
+#   - the database is empty and MAGENTO_INSTALL=1 (docker.sh --install): setup:install, without an admin user
+#   - the database is empty otherwise: the deploy stops, import the database first
+# setup:install never gets --cleanup-database: it would drop the tables of a database that is not empty.
+#
+# Usage: magento_db.sh RELEASE_DIR
+
+set -euo pipefail
+
+die() { echo "magento_db.sh: $*" >&2; exit 1; }
+release_dir="${1:?usage: magento_db.sh RELEASE_DIR}"
+env_php="${release_dir}/app/etc/env.php"
+[ -f "${env_php}" ] || die "${env_php} is missing: commit php/config/cli/env.php of the stack as app/etc/env.php" \
+  "in the shop repository"
+
+read -r -a compose <<< "${COMPOSE:-magenx-deputy-go compose --}"
+# bin/magento of the new release in the magento CLI container; the other services are already running
+magento() { "${compose[@]}" run --rm --no-deps -T -w "${release_dir}" magento "$@"; }
+
+# counted as the shop's own database user, inside the mariadb container: no password on a command line
+tables=$("${compose[@]}" exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_PASSWORD}" exec mariadb -u"${MARIADB_USER}" -N -B \
+  -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()" "${MARIADB_DATABASE}"')
+[[ "${tables}" =~ ^[0-9]+$ ]] || die "cannot count the tables of the database: ${tables}"
+
+if [ "${tables}" != "0" ]; then
+  if magento setup:db:status > /dev/null 2>&1; then
+    echo "magento_db.sh: database is up to date"
+  else
+    echo "magento_db.sh: setup:upgrade"
+    magento setup:upgrade --keep-generated
+  fi
+  exit 0
+fi
+[ "${MAGENTO_INSTALL:-0}" = "1" ] || die "the database is empty: import the shop's database, or run docker.sh" \
+  "with --install for a new shop"
+
+# setup:install writes the values it gets into app/etc/env.php: put the environment version back afterwards, also
+# when it fails
+cp -p "${env_php}" "${env_php}.deputy"
+trap 'mv -f "${env_php}.deputy" "${env_php}"' EXIT
+echo "magento_db.sh: empty database, setup:install"
+# each ${VAR} is expanded by the shell in the container, from its environment: the secrets stay off the host
+# command line and out of the deputy log
+"${compose[@]}" run --rm --no-deps -T -w "${release_dir}" --entrypoint /bin/sh magento -c 'exec php bin/magento setup:install \
+ --base-url="https://${DOMAIN}/" \
+ --backend-frontname="${ADMIN_PATH}" \
+ --key="${CRYPT_KEY}" \
+ --db-host="mariadb:3306" \
+ --db-name="${MARIADB_DATABASE}" \
+ --db-user="${MARIADB_USER}" \
+ --db-password="${MARIADB_PASSWORD}" \
+ --language="en_US" \
+ --currency="EUR" \
+ --timezone="${TIMEZONE}" \
+ --use-rewrites="1" \
+ --session-save="redis" \
+ --session-save-redis-host="session" \
+ --session-save-redis-port="6379" \
+ --session-save-redis-log-level="3" \
+ --session-save-redis-db="0" \
+ --session-save-redis-password="${VALKEY_PASSWORD}" \
+ --session-save-redis-compression-lib="lz4" \
+ --cache-backend="redis" \
+ --cache-backend-redis-server="cache" \
+ --cache-backend-redis-port="6379" \
+ --cache-backend-redis-db="0" \
+ --cache-backend-redis-password="${VALKEY_PASSWORD}" \
+ --cache-backend-redis-compress-data="1" \
+ --cache-backend-redis-compression-lib="lz4" \
+ --amqp-host="rabbitmq" \
+ --amqp-port="5672" \
+ --amqp-user="${BRAND}" \
+ --amqp-password="${RABBITMQ_PASSWORD}" \
+ --amqp-virtualhost="${BRAND}" \
+ --consumers-wait-for-messages="0" \
+ --search-engine="opensearch" \
+ --opensearch-host="opensearch" \
+ --opensearch-port="9200" \
+ --opensearch-index-prefix="${BRAND}" \
+ --opensearch-enable-auth="0"'
+echo "magento_db.sh: installed without an admin user: create one with doco run --rm magento admin:user:create"

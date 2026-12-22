@@ -139,7 +139,7 @@ return [
                     'server' => 'cache',
                     'database' => '0',
                     'persistent' => getenv('BRAND').'_cache',
-                    'port' => '6380',
+                    'port' => '6379',
                     'password' => getenv('VALKEY_PASSWORD'),
                     'compress_data' => '1',
                     'compression_lib' => 'l4z',

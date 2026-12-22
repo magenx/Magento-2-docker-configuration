@@ -19,6 +19,11 @@ acl purge {
     "127.0.0.1";
 }
 
+# Per customer VCL: custom/varnish.vcl of the server, mounted read-only (docker-compose.yml), empty by default.
+# Included here, its subroutines run before the ones below: a sub vcl_recv there runs first, and its
+# return (pass), (synth) or (hash) skips the rest. It can use std, dynamic and the purge acl.
+include "/etc/varnish/custom.vcl";
+
 sub vcl_init {
     new this = dynamic.director(
     port = "80",

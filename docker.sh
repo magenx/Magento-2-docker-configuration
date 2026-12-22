@@ -1,189 +1,144 @@
 #!/bin/bash
 
-# Minimal Docker bootstrap script
-# User Namespace Remap Setup
-# Uses the 'default' setting for automatic setup
-# Install docker and pulls docker compose config
+# # ---------------------------------------------------------------------------------------------------------------------#
+# Server bootstrap: docker with userns-remap, then magenx-deputy-go, which deploys the stack bundle and the Magento
+# releases from the OCI registry and keeps them up to date (watch). Nothing is cloned: the stack comes from the
+# signed bundle, and its deputy-stack.yaml creates the server files, secrets and Magento folders.
+# Safe to run again: it keeps an existing daemon.json, secrets and customer files and rewrites the deputy config.
+#
+# Usage, as root:
+#   REGISTRY_PASSWORD=<PAT> bash docker.sh BRAND --domain DOMAIN \
+#     --stack-repository ghcr.io/<provider>/<brand>-stack --code-repository ghcr.io/<owner>/<shop>-release \
+#     --registry-user <github user> [options]
+#
+#   BRAND                   the platform name of the stack's master .env (BRAND), e.g. magento: /opt/BRAND
+#   --domain DOMAIN         shop domain: written to .env.customer when the server has none
+#   --stack-repository REF  the stack bundle (DEPUTY_OCI_REPOSITORY of the release workflow)
+#   --code-repository REF   the Magento releases of this shop
+#   --registry-user USER    registry user of REGISTRY_PASSWORD, a classic PAT with read:packages only
+#   --env ENV               the server's environment (default production): code tag ENV, loads the committed .env.ENV
+#   --stack-tag TAG         the stack tag to follow (default production)
+#   --customer DIR          copy .env.customer and custom/ of the customer's repository checkout to the server
+#   --leader                this server runs the database step and cache:flush of code deploys (one per environment)
+#   --install               new shop: the first code deploy runs setup:install on the empty database
+#                           (scripts/magento_db.sh). Without it an empty database stops the deploy, for an import
+#   --listen ADDR           deputy POST /check and GET /status (default 127.0.0.1:8082)
+#   --source URL            raw base URL of the stack repository: scripts/install_tools.sh and cosign/cosign.pub
+#                           (default https://raw.githubusercontent.com/magenx/Magento-2-docker-configuration/main)
+#   --cosign-key FILE       the release workflow's public key, instead of cosign/cosign.pub from --source
+#   --non-interactive       or MAGENX_NONINTERACTIVE=1: accepts the terms, keeps old config files on apt upgrade
+# Optional environment: TUNNEL_TOKEN (Cloudflare Tunnel, written to .env.secrets when it has none; without one
+# cloudflared is not deployed), DEPUTY_VERSION (overrides the pin in scripts/install_tools.sh).
+# # ---------------------------------------------------------------------------------------------------------------------#
 
-set -e
+set -euo pipefail
 
 YELLOW="\e[33;40m"
 RESET="\e[0m"
+say() { echo -e "  ${YELLOW}$*${RESET}"; }
+die() { echo "docker.sh: $*" >&2; exit 1; }
 
-YELLOWTXT () {
-        MESSAGE=${@:-"${RESET}Error: No message passed"}
-        echo -e "  ${YELLOW}${MESSAGE}${RESET}"
-}
+[ "${EUID}" -eq 0 ] || die "run as root"
 
-_echo () {
-  echo -en "  $@"
-}
-_space() {
-    local count=${1:-1}
-    printf '%0.s\n' $(seq 1 $count)
-}
-
-# Check root
-if [ "$EUID" -ne 0 ]; then
-    echo "Please run as root"
-    exit 1
-fi
-
-# Usage: docker.sh BRAND [--env ENV] [--non-interactive]
-# --env ENV (or STACK_ENV, default production): the environment of this server. Loads the committed .env.ENV
-#   after .env (e.g. .env.staging), see README, Environments
-# --non-interactive (or MAGENX_NONINTERACTIVE=1), for cloud-init and other unattended installs:
-#   accepts the terms, opens no editor and keeps old config files on apt upgrade. Any failure stops the install.
-BRAND=""
+BRAND="" DOMAIN="" STACK_REPOSITORY="" CODE_REPOSITORY="" REGISTRY_USER="" CUSTOMER_DIR="" COSIGN_KEY=""
+STACK_ENV="${STACK_ENV:-production}" STACK_TAG="production" IS_LEADER="false" INSTALL=0 LISTEN="127.0.0.1:8082"
+SOURCE="https://raw.githubusercontent.com/magenx/Magento-2-docker-configuration/main"
 NONINTERACTIVE="${MAGENX_NONINTERACTIVE:-}"
-STACK_ENV="${STACK_ENV:-production}"
+need_value() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --domain) need_value "$@"; DOMAIN="$2"; shift ;;
+    --stack-repository) need_value "$@"; STACK_REPOSITORY="$2"; shift ;;
+    --code-repository) need_value "$@"; CODE_REPOSITORY="$2"; shift ;;
+    --registry-user) need_value "$@"; REGISTRY_USER="$2"; shift ;;
+    --env) need_value "$@"; STACK_ENV="$2"; shift ;;
+    --stack-tag) need_value "$@"; STACK_TAG="$2"; shift ;;
+    --customer) need_value "$@"; CUSTOMER_DIR="$2"; shift ;;
+    --listen) need_value "$@"; LISTEN="$2"; shift ;;
+    --source) need_value "$@"; SOURCE="${2%/}"; shift ;;
+    --cosign-key) need_value "$@"; COSIGN_KEY="$2"; shift ;;
+    --leader) IS_LEADER="true" ;;
+    --install) INSTALL=1 ;;
     --non-interactive) NONINTERACTIVE=1 ;;
-    --env)
-      if [ "$#" -lt 2 ]; then
-        echo "--env needs an environment, e.g. --env staging"
-        exit 1
-      fi
-      STACK_ENV="$2"
-      shift ;;
-    --env=*) STACK_ENV="${1#--env=}" ;;
-    -*) echo "Unknown option: $1"; exit 1 ;;
-    *) BRAND="$1" ;;
+    -*) die "unknown option $1" ;;
+    *) [ -z "${BRAND}" ] || die "one BRAND only"; BRAND="$1" ;;
   esac
   shift
 done
-if [ -z "${BRAND}" ]; then
-  echo "Usage: docker.sh BRAND [--env ENV] [--non-interactive]"
-  exit 1
-fi
-if ! [[ "${STACK_ENV}" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
-  echo "Invalid environment: '${STACK_ENV}'"
-  exit 1
-fi
 
-# cloud-init runs commands without HOME: ~/.bashrc needs it
-HOME="${HOME:-$(getent passwd root | cut -d: -f6)}"
-export HOME
+[[ "${BRAND}" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "BRAND must match [a-z0-9][a-z0-9_-]*, see the usage at the top of docker.sh"
+[[ "${STACK_ENV}" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "invalid environment '${STACK_ENV}'"
+[[ "${STACK_TAG}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid stack tag '${STACK_TAG}'"
+[[ "${DOMAIN}" =~ ^[A-Za-z0-9.-]+$ ]] || die "--domain is required, e.g. --domain shop.example.com"
+for ref in "${STACK_REPOSITORY}" "${CODE_REPOSITORY}"; do
+  [[ "${ref}" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+$ ]] || die "--stack-repository and --code-repository are required, e.g. ghcr.io/acme/magento-stack"
+done
+[[ "${REGISTRY_USER}" =~ ^[A-Za-z0-9_.-]+$ ]] || die "--registry-user is required"
+[ -z "${CUSTOMER_DIR}" ] || [ -d "${CUSTOMER_DIR}" ] || die "--customer ${CUSTOMER_DIR} is not a directory"
+[ -z "${COSIGN_KEY}" ] || [ -f "${COSIGN_KEY}" ] || die "--cosign-key ${COSIGN_KEY} not found"
 
-_space 1
-YELLOWTXT "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-_space 1
-YELLOWTXT "BY INSTALLING ANY SOFTWARE AND BY USING ANY CONFIGURATIONS"
-YELLOWTXT "PROVIDED BY THIS SCRIPT YOU ACKNOWLEDGE AND AGREE:"
-_space 1
-YELLOWTXT "ALL SOFTWARE AND ALL CONFIGURATIONS PROVIDED AS IS"
-YELLOWTXT "UNSUPPORTED AND WE ARE NOT RESPONSIBLE FOR ANY DAMAGE."
-YELLOWTXT "CONFIGURING YOUR OWN SERVER MEANS YOU ARE RESPONSIBLE FOR"
-YELLOWTXT "PERMISSIONS, UPGRADES, PATCHES AND SECURITY MONITORING."
-_space 1
-YELLOWTXT "THIS SCRIPT IS JUST A TEMPLATE AND COULD CONTAIN MISTAKES."
-_space 1
-YELLOWTXT "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-_space 2
+if [ -z "${REGISTRY_PASSWORD:-}" ]; then
+  [ -z "${NONINTERACTIVE}" ] || die "set REGISTRY_PASSWORD, a classic PAT with read:packages only"
+  read -r -s -p "  Registry token of ${REGISTRY_USER} (read:packages): " REGISTRY_PASSWORD
+  echo
+fi
+[[ "${REGISTRY_PASSWORD}" =~ ^[A-Za-z0-9_.-]+$ ]] || die "REGISTRY_PASSWORD must be a token ([A-Za-z0-9_.-])"
+
+# the layout of the stack's .env: DOCKER_CONFIG_ROOT=/opt/${BRAND}, MAGENTO_ROOT_PATH=${DOCKER_CONFIG_ROOT}/magento
+ROOT="/opt/${BRAND}"
+MAGENTO_ROOT_PATH="${ROOT}/magento"
+CURRENT_SYMLINK="public/current"
+STACK_DIR="${ROOT}/stack"
+SHARED_DIR="${STACK_DIR}/shared"
+SITE_UID=165532 # the container user 65532 (DHI_STACK_UID) under userns-remap
+CONF_DIR=/etc/magenx-deputy-go
+CONFIG="${CONF_DIR}/config.yaml"
+ENV_FILE="${CONF_DIR}/env"
+BINARY=/usr/local/sbin/magenx-deputy-go
+UNIT=/etc/systemd/system/magenx-deputy-go.service
+
+echo
+say "BY INSTALLING ANY SOFTWARE AND BY USING ANY CONFIGURATIONS PROVIDED BY THIS SCRIPT YOU ACKNOWLEDGE AND AGREE:"
+say "ALL SOFTWARE AND ALL CONFIGURATIONS PROVIDED AS IS, UNSUPPORTED AND WE ARE NOT RESPONSIBLE FOR ANY DAMAGE."
+say "CONFIGURING YOUR OWN SERVER MEANS YOU ARE RESPONSIBLE FOR PERMISSIONS, UPGRADES, PATCHES AND SECURITY MONITORING."
+say "THIS SCRIPT IS JUST A TEMPLATE AND COULD CONTAIN MISTAKES."
+echo
 if [ -n "${NONINTERACTIVE}" ]; then
   echo "--non-interactive: terms accepted"
-  terms_agreed=true
 else
-  _echo "[?] Do you agree to these terms ?  [y/n][y]: "
-  read terms_agree
-  if [ "${terms_agree}" == "y" ]; then
-      terms_agreed=true
-    else
-      echo "Going out."
-      _space 1
-    exit 1
-  fi
+  read -r -p "  [?] Do you agree to these terms? [y/n][n]: " terms_agree
+  [ "${terms_agree}" = "y" ] || die "terms not accepted"
 fi
 
-echo "Configuring /etc/docker/daemon.json"
-mkdir -p /etc/docker/
-cat > /etc/docker/daemon.json <<EOF
-{
-  "userns-remap": "default"
-}
-EOF
+echo "docker: userns-remap"
+mkdir -p /etc/docker
+RESTART_DOCKER=""
+if [ ! -s /etc/docker/daemon.json ]; then
+  echo '{ "userns-remap": "default" }' > /etc/docker/daemon.json
+  # a docker installed before this run starts without userns-remap until it restarts
+  RESTART_DOCKER=1
+elif ! grep -q '"userns-remap"' /etc/docker/daemon.json; then
+  die "/etc/docker/daemon.json exists without \"userns-remap\": add \"userns-remap\": \"default\" to it, then run docker.sh again"
+fi
 
-echo "###########################################################################################"
-echo "Done! User namespace remapping is now enabled with automatic default configuration."
-echo "Docker automatically created the 'dockremap' user and configured /etc/subuid & /etc/subgid."
-echo "###########################################################################################"
-
-echo ""
-echo "Docker installation"
+echo "docker: install"
 export DEBIAN_FRONTEND=noninteractive
 install -m 0755 -d /etc/apt/keyrings
-
 . /etc/os-release
-curl -fsSL https://download.docker.com/linux/${ID}/gpg -o /etc/apt/keyrings/docker.asc
+curl -fsSL "https://download.docker.com/linux/${ID}/gpg" -o /etc/apt/keyrings/docker.asc
 chmod a+r /etc/apt/keyrings/docker.asc
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID} \
-  ${VERSION_CODENAME} stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null
-
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID} ${VERSION_CODENAME} stable" \
+  > /etc/apt/sources.list.d/docker.list
 APT_OPTIONS=()
 # no conffile questions without a terminal: keep the local version
 [ -z "${NONINTERACTIVE}" ] || APT_OPTIONS=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
-apt-get update && apt-get "${APT_OPTIONS[@]}" upgrade -y
-apt-get "${APT_OPTIONS[@]}" -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin screen vim syslog-ng-core git ufw apache2-utils acl
-
-echo ""
-echo "Update docker compose alias"
-echo "alias for docker compose command = [ doco ]"
-# ~/.bashrc covers non-login shells too (screen, su without -); login shells source it from ~/.bash_profile
-grep -qxF "alias doco='docker compose'" ~/.bashrc 2>/dev/null || echo "alias doco='docker compose'" >> ~/.bashrc
-grep -qF '.bashrc' ~/.bash_profile 2>/dev/null || echo '[ -f ~/.bashrc ] && . ~/.bashrc' >> ~/.bash_profile
-source ~/.bashrc
-
-echo ""
-echo "Create /opt/${BRAND}/docker directory"
-mkdir -p /opt/${BRAND}/docker
-cd /opt/${BRAND}/docker
-
-echo ""
-echo "Clone docker compose configuration"
-git clone https://github.com/magenx/Magento-2-docker-configuration.git .
-
-# a per-customer repository commits .env with the shop settings, only create it when missing
-[ -f .env ] || mv .env.template .env
-mv .env.secrets.template .env.secrets
-
-# .env.ENV overrides .env for this environment (production has none by default)
-ENV_FILES=".env"
-ENV_OVERRIDE=".env.${STACK_ENV}"
-if [ -f "${ENV_OVERRIDE}" ]; then
-  ENV_FILES=".env ${ENV_OVERRIDE}"
-elif [ "${STACK_ENV}" != "production" ]; then
-  if [ -n "${NONINTERACTIVE}" ]; then
-    YELLOWTXT "--env ${STACK_ENV} needs a committed ${ENV_OVERRIDE}: without it the server would run with the production settings of .env"
-    exit 1
-  fi
-  YELLOWTXT "${ENV_OVERRIDE} is missing: this ${STACK_ENV} server uses the settings of .env, commit ${ENV_OVERRIDE} with its own DOMAIN"
-fi
-# compose reads them in this order, a later file wins; scripts and new shells get the same through ~/.bashrc
-COMPOSE_ENV_FILES="$(tr ' ' ',' <<< "${ENV_FILES}"),.env.secrets"
-sed -i '/^export STACK_ENV=/d; /^export COMPOSE_ENV_FILES=/d' ~/.bashrc
-echo "export STACK_ENV=${STACK_ENV}" >> ~/.bashrc
-echo "export COMPOSE_ENV_FILES=${COMPOSE_ENV_FILES}" >> ~/.bashrc
-export STACK_ENV COMPOSE_ENV_FILES
-
-# shellcheck disable=SC2086 # ENV_FILES is a list of file names
-[ -n "${NONINTERACTIVE}" ] || vim ${ENV_FILES} .env.secrets
-
-echo ""
-echo "Generating random passwords and paths"
-bash scripts/random_generator.sh
-
-echo ""
-echo "cachetool for scripts/opcache.sh"
-bash scripts/install_tools.sh cachetool
-
-echo ""
-echo "Generating app web directory"
-bash scripts/web_directory.sh
-
-find /opt/${BRAND}/docker -type d -exec chmod 2770 {} \;
-find /opt/${BRAND}/docker -type f -exec chmod 660 {} \;
-chmod 600 /opt/${BRAND}/docker/.env.secrets
+apt-get update
+apt-get "${APT_OPTIONS[@]}" upgrade -y
+# acl: deputy sets the ACLs of deputy-stack.yaml; syslog-ng: the containers log to syslog
+apt-get "${APT_OPTIONS[@]}" -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
+  syslog-ng-core acl curl ca-certificates vim screen
+systemctl enable --now docker
+[ -z "${RESTART_DOCKER}" ] || systemctl restart docker
 
 cat > /etc/sysctl.d/99-docker-maxkeys.conf <<EOF
 # Session key quota fixes for Docker
@@ -192,5 +147,211 @@ kernel.keys.root_maxbytes=20000000
 kernel.keys.maxkeys=2000000
 kernel.keys.maxbytes=20000000
 EOF
-
 sysctl -p /etc/sysctl.d/99-docker-maxkeys.conf
+
+echo "tools: cosign (deputy checks the signatures with it), cachetool (scripts/opcache.sh), magenx-deputy-go"
+tmp=$(mktemp -d)
+trap 'rm -rf "${tmp}"' EXIT
+curl -fsSL --retry 3 -o "${tmp}/install_tools.sh" "${SOURCE}/scripts/install_tools.sh"
+bash "${tmp}/install_tools.sh" cosign cachetool
+INSTALL_DIR="$(dirname "${BINARY}")" bash "${tmp}/install_tools.sh" deputy
+install -d -m 0750 "${CONF_DIR}"
+if [ -n "${COSIGN_KEY}" ]; then
+  install -m 0644 "${COSIGN_KEY}" "${CONF_DIR}/cosign.pub"
+else
+  curl -fsSL --retry 3 -o "${tmp}/cosign.pub" "${SOURCE}/cosign/cosign.pub"
+  install -m 0644 "${tmp}/cosign.pub" "${CONF_DIR}/cosign.pub"
+fi
+grep -q 'BEGIN PUBLIC KEY' "${CONF_DIR}/cosign.pub" || die "${CONF_DIR}/cosign.pub is not a cosign public key"
+
+echo "server files in ${SHARED_DIR}: deputy-stack.yaml creates what is missing, these come first"
+install -d -m 0750 "${ROOT}" "${STACK_DIR}" "${SHARED_DIR}"
+if [ -n "${CUSTOMER_DIR}" ]; then
+  [ ! -f "${CUSTOMER_DIR}/.env.customer" ] || install -m 0640 "${CUSTOMER_DIR}/.env.customer" "${SHARED_DIR}/.env.customer"
+  [ ! -d "${CUSTOMER_DIR}/custom" ] || cp -a "${CUSTOMER_DIR}/custom/." "${SHARED_DIR}/custom/"
+fi
+[ -f "${SHARED_DIR}/.env.customer" ] || printf 'DOMAIN="%s"\n' "${DOMAIN}" > "${SHARED_DIR}/.env.customer"
+if [ -n "${TUNNEL_TOKEN:-}" ] && ! grep -qE '^TUNNEL_TOKEN=.+' "${SHARED_DIR}/.env.secrets" 2>/dev/null; then
+  [[ "${TUNNEL_TOKEN}" =~ ^[A-Za-z0-9_=.-]+$ ]] || die "TUNNEL_TOKEN must be a token"
+  touch "${SHARED_DIR}/.env.secrets"
+  chmod 600 "${SHARED_DIR}/.env.secrets"
+  sed -i '/^TUNNEL_TOKEN=/d' "${SHARED_DIR}/.env.secrets"
+  echo "TUNNEL_TOKEN=${TUNNEL_TOKEN}" >> "${SHARED_DIR}/.env.secrets"
+fi
+EXCLUDE="[magento]"
+if ! grep -qE '^TUNNEL_TOKEN=["'\'']?[A-Za-z0-9]' "${SHARED_DIR}/.env.secrets" 2>/dev/null; then
+  EXCLUDE="[magento, cloudflared]"
+  say "no TUNNEL_TOKEN: cloudflared is not deployed. Set it in ${SHARED_DIR}/.env.secrets, then run docker.sh again"
+fi
+
+# php, nginx and cron start in ${CURRENT_SYMLINK}: until deputy deploys the first Magento release it is an empty
+# release with the shared var folder, as before the first deploy of any shop
+if [ ! -e "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}" ]; then
+  install -d -m 2750 -o "${SITE_UID}" -g "${SITE_UID}" "${MAGENTO_ROOT_PATH}" "${MAGENTO_ROOT_PATH}/releases" \
+    "${MAGENTO_ROOT_PATH}/releases/placeholder" "${MAGENTO_ROOT_PATH}/public"
+  install -d -m 2770 -o "${SITE_UID}" -g "${SITE_UID}" "${MAGENTO_ROOT_PATH}/shared" "${MAGENTO_ROOT_PATH}/shared/var" \
+    "${MAGENTO_ROOT_PATH}/shared/var/log" "${MAGENTO_ROOT_PATH}/shared/var/tmp"
+  ln -sfn "${MAGENTO_ROOT_PATH}/shared/var" "${MAGENTO_ROOT_PATH}/releases/placeholder/var"
+  ln -sfn ../releases/placeholder "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
+  chown -h "${SITE_UID}:${SITE_UID}" "${MAGENTO_ROOT_PATH}/releases/placeholder/var" "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}"
+fi
+
+# a single-quoted YAML scalar
+q() { printf "'%s'" "${1//\'/\'\'}"; }
+
+ENV_FILES="'.env', '.env.customer'"
+[ "${STACK_ENV}" = "production" ] || ENV_FILES="${ENV_FILES}, '.env.${STACK_ENV}'"
+ENV_FILES="${ENV_FILES}, '.env.secrets'"
+COMPOSE_ENV_FILES="$(tr -d "' " <<< "${ENV_FILES}")"
+# docker compose of the deployed stack, with its lock file and env files (deputy compose)
+COMPOSE="${BINARY} compose -config ${CONFIG} --"
+# bin/magento of the new release in the magento CLI container
+MAGENTO="${COMPOSE} run --rm --no-deps -T -w {release_dir} magento"
+
+echo "deputy: ${CONFIG}"
+cfg=$(mktemp "${CONF_DIR}/.config.XXXXXX")
+chmod 600 "${cfg}"
+cat > "${cfg}" <<EOF
+# written by docker.sh: run it again to change, edits here are replaced
+listen_addr: $(q "${LISTEN}")
+# the release pipelines deploy by moving the tags; deputy checks them every interval, at start and on POST /check
+watch:
+  interval_seconds: 300
+  stack_tag: $(q "${STACK_TAG}")
+  code_tag: $(q "${STACK_ENV}")
+  settle_seconds: 0
+  check_path: /check
+  status_path: /status
+
+oci:
+  username: $(q "${REGISTRY_USER}")
+  password_env: REGISTRY_PASSWORD
+
+deploy:
+  root_dir: /opt
+  default_brand: $(q "${BRAND}")
+  default_domain: $(q "${DOMAIN}")
+  releases_dir_name: magento/releases
+  current_link_suffix: $(q "magento/${CURRENT_SYMLINK}")
+  oci_repository: $(q "${CODE_REPOSITORY}")
+  cosign_public_key: ${CONF_DIR}/cosign.pub
+  # the container user owns the release files; bin/magento runs in the magento container: docker, so root
+  run_as: '${SITE_UID}:${SITE_UID}'
+  commands_run_as: root
+  allow_root_commands: true
+  leader_env_var: IS_LEADER
+  leader_default: false
+  # leader only: the database before the switch while the old release serves (setup:upgrade, or setup:install
+  # on the empty database of a new shop), the caches after it
+  pre_switch_commands:
+    - $(q "COMPOSE='${COMPOSE}' MAGENTO_INSTALL=${INSTALL} bash ${STACK_DIR}/current/scripts/magento_db.sh {release_dir}")
+  leader_commands:
+    - $(q "${MAGENTO} cache:flush")
+  rollback_commands:
+    - $(q "${MAGENTO} cache:flush")
+
+health_check:
+  enabled: false
+
+# persistent data of every Magento release, created by deputy-stack.yaml (dirs). app/etc/env.php is part of the
+# release: the stack's php/config/cli/env.php, which reads the connections and keys from the container environment
+shared_links:
+  - source: $(q "${MAGENTO_ROOT_PATH}/shared/var")
+    target: var
+  - source: $(q "${MAGENTO_ROOT_PATH}/shared/pub/media")
+    target: pub/media
+
+stack:
+  enabled: true
+  oci_repository: $(q "${STACK_REPOSITORY}")
+  dir: $(q "${STACK_DIR}")
+  shared_dir: $(q "${SHARED_DIR}")
+  # deputy-stack.yaml may create folders below this only
+  manifest_roots: [$(q "${ROOT}")]
+  project_name: $(q "${BRAND}")
+  env_files: [${ENV_FILES}]
+  cosign_public_key: ${CONF_DIR}/cosign.pub
+  registry: $(q "${STACK_REPOSITORY%%/*}")
+  registry_username: $(q "${REGISTRY_USER}")
+  registry_password_env: REGISTRY_PASSWORD
+  exclude_services: ${EXCLUDE}
+  profiles: []
+  confirm_services: [mariadb, opensearch]
+  # .env.customer and .env.${STACK_ENV} cannot set a value built into the images
+  pre_up_commands: ["bash scripts/check_env_overrides.sh"]
+EOF
+mv -f "${cfg}" "${CONFIG}"
+envf=$(mktemp "${CONF_DIR}/.env.XXXXXX")
+chmod 600 "${envf}"
+printf 'REGISTRY_PASSWORD=%s\nIS_LEADER=%s\n' "${REGISTRY_PASSWORD}" "${IS_LEADER}" > "${envf}"
+mv -f "${envf}" "${ENV_FILE}"
+
+cat > "${UNIT}" <<EOF
+# written by docker.sh, from magenx-deputy-go.service of magenx-deputy-go
+[Unit]
+Description=Magenx Deputy (Magento and stack releases from the OCI registry)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${BINARY} -config ${CONFIG}
+Restart=always
+RestartSec=2
+User=root
+Group=root
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETUID CAP_SETGID CAP_KILL
+AmbientCapabilities=
+EnvironmentFile=-${ENV_FILE}
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+SystemCallArchitectures=native
+ProtectSystem=strict
+# releases, the stack and its server files; docker login and cosign of root
+ReadWritePaths=${ROOT} -/root/.docker -/root/.sigstore
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+
+echo "shell: doco, docker compose of the deployed stack from any folder"
+# ~/.bashrc covers non-login shells too (screen, su without -); login shells source it from ~/.bash_profile
+HOME="${HOME:-$(getent passwd root | cut -d: -f6)}"
+sed -i '/^alias doco=/d; /^export STACK_ENV=/d; /^export COMPOSE_ENV_FILES=/d; /^export COMPOSE_FILE=/d' ~/.bashrc 2>/dev/null || true
+{
+  echo "alias doco='${BINARY} compose --'"
+  echo "export STACK_ENV=${STACK_ENV}"
+  echo "export COMPOSE_ENV_FILES=${COMPOSE_ENV_FILES}"
+  echo "export COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml"
+} >> ~/.bashrc
+grep -qF '.bashrc' ~/.bash_profile 2>/dev/null || echo '[ -f ~/.bashrc ] && . ~/.bashrc' >> ~/.bash_profile
+
+echo "deputy: deploy the stack (tag ${STACK_TAG}), then start the service"
+set -a
+. "${ENV_FILE}"
+set +a
+# the stack only: the service deploys the code, which may need a database import first
+"${BINARY}" bootstrap -config "${CONFIG}" -stack-tag "${STACK_TAG}" -skip-code
+systemctl enable magenx-deputy-go
+
+echo
+say "Stack deployed to ${STACK_DIR}/current."
+if [ "${INSTALL}" = "1" ] || [ -e "${MAGENTO_ROOT_PATH}/${CURRENT_SYMLINK}/app/etc/env.php" ] || systemctl is-active -q magenx-deputy-go; then
+  systemctl restart magenx-deputy-go
+  say "deputy deploys the Magento release of tag ${STACK_ENV}$([ "${INSTALL}" = "0" ] || echo ", setup:install on the empty database")"
+else
+  say "Existing shop: import the database, set its CRYPT_KEY in ${SHARED_DIR}/.env.secrets and copy pub/media"
+  say "  to ${MAGENTO_ROOT_PATH}/shared/pub/media, then: systemctl start magenx-deputy-go"
+  say "New shop: run docker.sh again with --install"
+fi
+say "status: curl -s http://${LISTEN}/status, logs: journalctl -u magenx-deputy-go -f"

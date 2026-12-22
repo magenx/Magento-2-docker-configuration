@@ -20,11 +20,25 @@ name: release
 #   - variable BUILD_EPOCH (optional): bump it to rebuild all images, picks up unpinned apt and download updates
 #   - secrets DHI_USER, DHI_PAT: dhi.io login
 #   no secret values are built into images: the passwords are throwaway values generated for the test run
+#   - cosign key pair: public key committed as cosign/cosign.pub, secrets COSIGN_PRIVATE_KEY and COSIGN_PASSWORD
 #
 # Changed images are scanned with trivy (scripts/scan_images.sh) before the stack test and the push:
 # a CRITICAL or HIGH CVE with a fixed version fails the build, exceptions go in .trivyignore.
 # syft generates an SPDX SBOM of every image, attached to the release as sbom.tar.gz.
-# The image-scan workflow re-scans the images of the latest release every night.
+# Every image digest in the release is signed with cosign and carries its SBOM as a signed attestation.
+# Signing uses cosign/signing-config.json, which has no transparency log, so nothing about these images is
+# written to the public Sigstore log. The server checks the signatures with scripts/verify_release.sh before it
+# pulls; magenx-deputy-go checks them itself.
+# The image-scan workflow re-checks the signatures and re-scans the images of the latest release every night.
+#
+# Optional deploy with magenx-deputy-go (see README):
+#   - variable DEPUTY_OCI_REPOSITORY (e.g. ghcr.io/acme/magento-stack): the build pushes the stack bundle
+#     stack_<tag>.tar.gz (repository at the release commit + docker-compose.release.yml) as the only layer
+#     of <repository>:<tag>, annotated org.opencontainers.image.version=<tag> and signed.
+#     After the release is published, the moving tag DEPUTY_OCI_TAG (default production) points to it: that is
+#     the deploy, deputy watch on the servers follows the tag, new servers start with "magenx-deputy-go bootstrap"
+#   - variable DEPUTY_URLS (base URLs the runners can reach): the job then asks the servers to check now and
+#     waits until they deployed the release
 
 on:
   push:
@@ -65,7 +79,7 @@ jobs:
       IMAGE_TAG: ${{ needs.release-please.outputs.version }}
       TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
       BUILD_EPOCH: ${{ vars.BUILD_EPOCH || '0' }}
-      COMPOSE_ENV_FILES: .env,.env.secrets
+      COMPOSE_ENV_FILES: .env,.env.customer,.env.secrets
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,21 +90,39 @@ jobs:
       - name: Check environment overrides
         run: bash scripts/check_env_overrides.sh
 
-      - name: Install syft and trivy
+      - name: Install cosign, syft, trivy and crane
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          INSTALL_DIR="$RUNNER_TEMP/bin" bash scripts/install_tools.sh
+          INSTALL_DIR="$RUNNER_TEMP/bin" bash scripts/install_tools.sh cosign syft trivy crane
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Check cosign key pair
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          # fail here, not after an hour of building
+          grep -q 'BEGIN PUBLIC KEY' cosign/cosign.pub 2>/dev/null \
+            || { echo "::error::commit the cosign public key as cosign/cosign.pub, see README"; exit 1; }
+          [ -n "${COSIGN_PRIVATE_KEY}" ] || { echo "::error::secret COSIGN_PRIVATE_KEY is not set"; exit 1; }
+          echo "key check" > "$RUNNER_TEMP/keycheck"
+          cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY --signing-config cosign/signing-config.json \
+            --bundle "$RUNNER_TEMP/keycheck.bundle" "$RUNNER_TEMP/keycheck" > /dev/null
+          cosign verify-blob --key cosign/cosign.pub --insecure-ignore-tlog=true \
+            --bundle "$RUNNER_TEMP/keycheck.bundle" "$RUNNER_TEMP/keycheck" > /dev/null 2>&1 \
+            || { echo "::error::COSIGN_PRIVATE_KEY does not match cosign/cosign.pub"; exit 1; }
 
       - name: Set image registry
         run: echo "IMAGE_REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
 
       - name: Prepare .env.secrets
         run: |
-          test -f .env || { echo "::error::.env with the shop settings must be committed"; exit 1; }
-          cp .env.secrets.template .env.secrets
-          # throwaway passwords for the test run, nothing secret is built into the images
-          bash scripts/random_generator.sh
+          test -f .env || { echo "::error::the master .env must be committed"; exit 1; }
+          # what deputy-stack.yaml gives a server: customer files from their templates and throwaway secrets,
+          # nothing secret is built into the images; a platform .env has no DOMAIN, the test run gets a placeholder
+          bash scripts/ci_stack_files.sh
+          . ./.env
+          [ -n "${DOMAIN}" ] || echo 'DOMAIN="ci.example.com"' >> .env.customer
 
       - name: Login to dhi.io
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -154,7 +186,7 @@ jobs:
               build+=("${svc}")
             fi
           done < "$RUNNER_TEMP/fingerprints.txt"
-          # services that run an image another service builds (nginx-runtime runs the nginx image) get its ref,
+          # services that run an image another service builds (runtime-config runs the nginx image) get its ref,
           # so the stack test and docker-compose.release.yml pin them to the same digest
           config=$(docker compose -f docker-compose.yml --profile '*' config --format json)
           aliases=$(jq -r '[.services | to_entries[]] as $all
@@ -184,6 +216,7 @@ jobs:
           registry="${IMAGE_REGISTRY}"
           set -a
           . ./.env
+          . ./.env.customer
           . ./.env.secrets
           set +a
           IMAGE_REGISTRY="${registry}"
@@ -268,21 +301,98 @@ jobs:
             docker buildx imagetools create -t "${ref%:*}:${IMAGE_TAG}" "${ref}"
           done < "$RUNNER_TEMP/images.txt"
 
+      - name: Resolve image digests
+        run: |
+          while read -r svc ref; do
+            digest=$(docker buildx imagetools inspect "${ref}" --format '{{json .Manifest}}' | jq -r .digest)
+            [[ "${digest}" == sha256:* ]] || { echo "::error::${svc}: no digest for ${ref}"; exit 1; }
+            echo "${svc} ${ref%:*}@${digest}"
+          done < "$RUNNER_TEMP/images.txt" | tee "$RUNNER_TEMP/digests.txt"
+
+      - name: Sign images and attach SBOMs
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          # every digest of the release, so reused images get signed too (first release, rotated key);
+          # a digest that already verifies is skipped, signatures do not pile up on unchanged images
+          sign=(--yes --key env://COSIGN_PRIVATE_KEY --signing-config cosign/signing-config.json)
+          verify=(--key cosign/cosign.pub --insecure-ignore-tlog=true)
+          while read -r svc image; do
+            if cosign verify "${verify[@]}" "${image}" > /dev/null 2>&1 < /dev/null; then
+              echo "${svc}: signature exists"
+            else
+              cosign sign "${sign[@]}" "${image}" < /dev/null
+              echo "${svc}: signed"
+            fi
+            if cosign verify-attestation "${verify[@]}" --type spdxjson "${image}" > /dev/null 2>&1 < /dev/null; then
+              echo "${svc}: SBOM attestation exists"
+            else
+              # the SBOM generated above from the local copy of the same image
+              cosign attest "${sign[@]}" --type spdxjson --predicate "$RUNNER_TEMP/sbom/${svc}.spdx.json" "${image}" < /dev/null
+              echo "${svc}: SBOM attested"
+            fi
+          done < "$RUNNER_TEMP/digests.txt"
+          # the attestations must verify the same way the server checks them
+          bash scripts/verify_release.sh --sbom "$RUNNER_TEMP/digests.txt"
+
       - name: Attach image digest lock file and SBOMs to the draft release
         run: |
           {
             echo "# ${TAG_NAME} images pinned by digest"
             echo "# docker compose -f docker-compose.yml -f docker-compose.release.yml pull"
             echo "services:"
-            while read -r svc ref; do
-              digest=$(docker buildx imagetools inspect "${ref}" --format '{{json .Manifest}}' | jq -r .digest)
+            while read -r svc image; do
               echo "  ${svc}:"
-              echo "    image: ${ref%:*}@${digest}"
-            done < "$RUNNER_TEMP/images.txt"
+              echo "    image: ${image}"
+            done < "$RUNNER_TEMP/digests.txt"
           } > docker-compose.release.yml
           cat docker-compose.release.yml
           tar -czf sbom.tar.gz -C "$RUNNER_TEMP/sbom" .
           gh release upload "${TAG_NAME}" docker-compose.release.yml sbom.tar.gz --clobber --repo "${GITHUB_REPOSITORY}"
+
+      - name: Build stack bundle for magenx-deputy-go
+        id: stack_bundle
+        if: vars.DEPUTY_OCI_REPOSITORY != ''
+        run: |
+          # committed files of the release commit only (git archive): .env.secrets, .env.customer and custom/
+          # of this run stay out, every server links its own (deputy stack.shared_links)
+          bundle="stack_${TAG_NAME}.tar.gz"
+          dir="$RUNNER_TEMP/stack"
+          rm -rf "${dir}" && mkdir -p "${dir}"
+          git archive "${GITHUB_SHA}" | tar -x -C "${dir}"
+          cp docker-compose.release.yml "${dir}/"
+          tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$RUNNER_TEMP/${bundle}" -C "${dir}" .
+          digest="sha256:$(sha256sum "$RUNNER_TEMP/${bundle}" | cut -d' ' -f1)"
+          echo "stack bundle ${bundle} ${digest}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "name=${bundle}" >> "$GITHUB_OUTPUT"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Push stack bundle to the OCI registry for magenx-deputy-go
+        if: vars.DEPUTY_OCI_REPOSITORY != ''
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          OCI_REPOSITORY: ${{ vars.DEPUTY_OCI_REPOSITORY }}
+          BUNDLE: ${{ steps.stack_bundle.outputs.name }}
+          DIGEST: ${{ steps.stack_bundle.outputs.digest }}
+        run: |
+          # one manifest, the bundle as its only layer (crane append keeps the gzip as it is), so the layer
+          # digest is the bundle sha256 deputy checks; the login is the ghcr.io one above
+          ref="${OCI_REPOSITORY}:${TAG_NAME}"
+          crane append --oci-empty-base -f "$RUNNER_TEMP/${BUNDLE}" -t "${ref}" > /dev/null
+          crane mutate --annotation "org.opencontainers.image.version=${TAG_NAME}" -t "${ref}" "${ref}" > /dev/null
+          state=$(crane manifest "${ref}" | jq -r '"\(.layers | length) \(.layers[0].digest) \(.annotations["org.opencontainers.image.version"] // "")"')
+          [ "${state}" = "1 ${DIGEST} ${TAG_NAME}" ] \
+            || { echo "::error::${ref} does not hold the bundle as its only layer: ${state}"; exit 1; }
+          signed="${OCI_REPOSITORY}@$(crane digest "${ref}")"
+          # deputy verifies the manifest with the same public key and arguments; a re-run keeps a valid signature
+          verify=(--key cosign/cosign.pub --insecure-ignore-tlog=true)
+          if ! cosign verify "${verify[@]}" "${signed}" > /dev/null 2>&1 < /dev/null; then
+            cosign sign --yes --key env://COSIGN_PRIVATE_KEY --signing-config cosign/signing-config.json "${signed}" < /dev/null
+            cosign verify "${verify[@]}" "${signed}" > /dev/null < /dev/null
+          fi
+          echo "pushed ${ref} (${signed})" | tee -a "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: [release-please, build]
@@ -292,9 +402,48 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # the moving tag of the stack bundle (DEPUTY_OCI_REPOSITORY)
+      packages: write
     steps:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
         run: gh release edit "${TAG_NAME}" --draft=false --repo "${GITHUB_REPOSITORY}"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: vars.DEPUTY_OCI_REPOSITORY != '' && needs.build.result == 'success'
+        with:
+          persist-credentials: false
+
+      - name: Login to ghcr.io
+        if: vars.DEPUTY_OCI_REPOSITORY != '' && needs.build.result == 'success'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # the deploy: deputy watch follows the tag; new servers bootstrap what runs in production
+      - name: Move the stack bundle tag
+        if: vars.DEPUTY_OCI_REPOSITORY != '' && needs.build.result == 'success'
+        env:
+          OCI_REPOSITORY: ${{ vars.DEPUTY_OCI_REPOSITORY }}
+          MOVING_TAG: ${{ vars.DEPUTY_OCI_TAG || 'production' }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          INSTALL_DIR="$RUNNER_TEMP/bin" bash scripts/install_tools.sh crane
+          "$RUNNER_TEMP/bin/crane" tag "${OCI_REPOSITORY}:${TAG_NAME}" "${MOVING_TAG}"
+          echo "${OCI_REPOSITORY}:${MOVING_TAG} -> ${TAG_NAME}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # with DEPUTY_URLS (base URLs the runners can reach) ask the servers to check now and wait for them
+      - name: Wait for deputy watch
+        if: vars.DEPUTY_OCI_REPOSITORY != '' && vars.DEPUTY_URLS != '' && needs.build.result == 'success'
+        env:
+          DEPUTY_URLS: ${{ vars.DEPUTY_URLS }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+          TARGET: stack
+          # deputy stack.deployment_timeout_seconds is 1800 by default
+          WAIT_TIMEOUT: "2100"
+        run: bash scripts/deputy_wait.sh
