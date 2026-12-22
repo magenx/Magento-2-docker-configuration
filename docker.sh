@@ -168,6 +168,8 @@ grep -q 'BEGIN PUBLIC KEY' "${CONF_DIR}/cosign.pub" || die "${CONF_DIR}/cosign.p
 
 echo "server files in ${SHARED_DIR}: deputy-stack.yaml creates what is missing, these come first"
 install -d -m 0750 "${ROOT}" "${STACK_DIR}" "${SHARED_DIR}"
+# the code owner extracts and runs the releases under ${ROOT}/magento: group traverse, nothing else of ${ROOT}
+chgrp "${SITE_UID}" "${ROOT}"
 if [ -n "${CUSTOMER_DIR}" ]; then
   [ ! -f "${CUSTOMER_DIR}/.env.customer" ] || install -m 0640 "${CUSTOMER_DIR}/.env.customer" "${SHARED_DIR}/.env.customer"
   [ ! -d "${CUSTOMER_DIR}/custom" ] || cp -a "${CUSTOMER_DIR}/custom/." "${SHARED_DIR}/custom/"
