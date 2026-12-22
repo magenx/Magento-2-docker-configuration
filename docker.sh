@@ -96,6 +96,8 @@ CONFIG="${CONF_DIR}/config.yaml"
 ENV_FILE="${CONF_DIR}/env"
 BINARY=/usr/local/sbin/magenx-deputy-go
 UNIT=/etc/systemd/system/magenx-deputy-go.service
+# stack services whose image the watch never changes without confirmation (a major upgrade rewrites their data)
+CONFIRM_SERVICES="mariadb,opensearch"
 
 echo
 say "BY INSTALLING ANY SOFTWARE AND BY USING ANY CONFIGURATIONS PROVIDED BY THIS SCRIPT YOU ACKNOWLEDGE AND AGREE:"
@@ -276,7 +278,7 @@ stack:
   registry_password_env: REGISTRY_PASSWORD
   exclude_services: ${EXCLUDE}
   profiles: []
-  confirm_services: [mariadb, opensearch]
+  confirm_services: [${CONFIRM_SERVICES//,/, }]
   # .env.customer and .env.${STACK_ENV} cannot set a value built into the images
   pre_up_commands: ["bash scripts/check_env_overrides.sh"]
 EOF
@@ -340,8 +342,11 @@ echo "deputy: deploy the stack (tag ${STACK_TAG}), then start the service"
 set -a
 . "${ENV_FILE}"
 set +a
-# the stack only: the service deploys the code, which may need a database import first
-"${BINARY}" bootstrap -config "${CONFIG}" -stack-tag "${STACK_TAG}" -skip-code
+# the stack only: the service deploys the code, which may need a database import first. The first stack deploy
+# confirms the images of confirm_services: there is no data yet that an image change could rewrite
+BOOTSTRAP=(-config "${CONFIG}" -stack-tag "${STACK_TAG}" -skip-code)
+[ -e "${STACK_DIR}/current" ] || BOOTSTRAP+=(-confirm "${CONFIRM_SERVICES}")
+"${BINARY}" bootstrap "${BOOTSTRAP[@]}"
 systemctl enable magenx-deputy-go
 
 echo
