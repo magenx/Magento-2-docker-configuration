@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v2.1.0...v2.2.0) (2026-12-23)
+
+
+### Features
+
+* Images on Docker Hub or any registry, a separate login for the shop's code ([#341](https://github.com/magenx/Magento-2-docker-configuration/issues/341)) ([11bb5f3](https://github.com/magenx/Magento-2-docker-configuration/commit/11bb5f3416540cb2e380480dd3ce5d2cecf69f81))
+
 ## [2.1.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v2.0.0...v2.1.0) (2026-12-22)
 
 
