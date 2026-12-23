@@ -4,7 +4,8 @@
 # config that docker.sh writes: "magenx-deputy-go compose -config FILE --". The release ships app/etc/env.php.dist: the
 # stack's php/config/cli/env.php, which reads the connections and keys from the container environment. Deputy links
 # app/etc/env.php to it (shared_links).
-#   - the database has tables: setup:upgrade when setup:db:status reports changes
+#   - the database has tables: setup:upgrade when setup:db:status reports changes, else app:config:import when
+#     app:config:status reports changes
 #   - the database is empty and MAGENTO_INSTALL=1 (docker.sh --install): setup:install, without an admin user
 #   - the database is empty otherwise: the deploy stops, import the database first
 # setup:install never gets --cleanup-database: it would drop the tables of a database that is not empty.
@@ -22,6 +23,20 @@ env_php="${release_dir}/app/etc/env.php"
 read -r -a compose <<< "${COMPOSE:-magenx-deputy-go compose --}"
 # bin/magento of the new release in the magento CLI container; the other services are already running
 magento() { "${compose[@]}" run --rm --no-deps -T -w "${release_dir}" magento "$@"; }
+
+# app/etc/config.php of the release can carry scopes, themes and system values (app:config:dump; a build without
+# a database needs the scopes and themes). Magento serves no request until a change is imported ("The configuration
+# file has changed"), and neither setup:db:status nor setup:install looks at it. app:config:status exits 2 when an
+# import is needed
+config_import() {
+  local rc=0
+  magento app:config:status > /dev/null 2>&1 || rc=$?
+  case "${rc}" in
+    0) echo "magento_db.sh: app/etc/config.php is imported" ;;
+    2) echo "magento_db.sh: app:config:import"; magento app:config:import --no-interaction ;;
+    *) die "app:config:status failed (exit ${rc})" ;;
+  esac
+}
 
 # the DHI mariadb image creates only root (MARIADB_DATABASE, MARIADB_USER and MARIADB_PASSWORD are not read):
 # the shop's database and user come from here, as root inside the mariadb container, with the password of
@@ -56,7 +71,9 @@ tables=$("${compose[@]}" exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_PASSWORD}" 
 if [ "${tables}" != "0" ]; then
   if magento setup:db:status > /dev/null 2>&1; then
     echo "magento_db.sh: database is up to date"
+    config_import
   else
+    # setup:upgrade also imports app/etc/config.php
     echo "magento_db.sh: setup:upgrade"
     magento setup:upgrade --keep-generated
   fi
@@ -117,4 +134,5 @@ echo "magento_db.sh: empty database, setup:install"
  --opensearch-port="9200" \
  --opensearch-index-prefix="${BRAND}" \
  --opensearch-enable-auth="0"'
+config_import
 echo "magento_db.sh: installed without an admin user: create one with doco run --rm magento admin:user:create"
