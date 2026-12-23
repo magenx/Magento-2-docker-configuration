@@ -3,7 +3,7 @@
 # Usage: bash scripts/verify_release.sh [--sbom] <docker-compose.release.yml | file with "<service> <image@digest>" lines>
 #   --sbom  also check the signed SPDX SBOM attestation of each image
 # The public key is cosign/cosign.pub next to this script, COSIGN_PUBLIC_KEY overrides it.
-# Registry credentials come from docker login (ghcr.io with read:packages).
+# Registry credentials come from docker login (a read-only token of the image registry).
 # Signatures have no transparency log entry (cosign/signing-config.json), hence --insecure-ignore-tlog:
 # trust comes from the key alone, keep the private key in the repo secrets only.
 # Exit code 0 when all images verify, 1 otherwise. Images that fail are listed.

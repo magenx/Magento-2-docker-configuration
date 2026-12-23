@@ -62,9 +62,9 @@ More details: [SECURITY-AND-FOLDERS.md](SECURITY-AND-FOLDERS.md)
 
 ### Requirements
 - Fresh Linux host: Debian 12/13 or Ubuntu 22/24, root access.
-- The stack bundle and images of a release of this repository (or the provider's platform fork) in ghcr.io, see [Build, test and release images](#package-build-test-and-release-images) and [Automatic deploys with magenx-deputy-go](#automatic-deploys-with-magenx-deputy-go).
-- The shop's Magento releases in ghcr.io (`deploy.oci_repository` of magenx-deputy-go, built by the shop repository's own pipeline), with the stack's `php/config/cli/env.php` committed as `app/etc/env.php.dist`: the shop's build never runs `bin/magento` with the stack's services, and deputy links `app/etc/env.php` to it on every server.
-- A classic GitHub PAT with `read:packages` only, for a user that can read both packages.
+- The stack bundle and images of a release of this repository (or the provider's platform fork) in an OCI registry (ghcr.io, Docker Hub, ...), see [Build, test and release images](#package-build-test-and-release-images) and [Automatic deploys with magenx-deputy-go](#automatic-deploys-with-magenx-deputy-go).
+- The shop's Magento releases in an OCI registry (`deploy.oci_repository` of magenx-deputy-go, built by the shop repository's own pipeline), with the stack's `php/config/cli/env.php` committed as `app/etc/env.php.dist`: the shop's build never runs `bin/magento` with the stack's services, and deputy links `app/etc/env.php` to it on every server.
+- Read-only registry tokens: one of the platform (stack bundle and images, `--registry-user` and `REGISTRY_PASSWORD`) and, when the shop's code is on another registry or has its own token, one of the code (`--code-registry-user` and `CODE_REGISTRY_PASSWORD`; default: the platform one). ghcr.io: a classic PAT with `read:packages` (it reads every package the user can read). Docker Hub: repositories `docker.io/<namespace>/<repository>`, an organization access token limited to the repositories the server pulls, or a read-only personal access token. magenx-deputy-go with the stack registry login for the bundle (see [Automatic deploys](#automatic-deploys-with-magenx-deputy-go)) for a separate code login or Docker Hub.
 - Domain name, and a load balancer / proxy in front for TLS.
 
 The server never builds an image, clones a repository or logs in to `dhi.io`: [magenx-deputy-go](https://github.com/magenxcommerce/magenx-deputy-go) deploys the signed stack bundle and the Magento releases from the registry and keeps following their tags.
@@ -75,9 +75,15 @@ The server never builds an image, clones a repository or logs in to `dhi.io`: [m
 > `BRAND` is the platform name of the stack's master `.env` (`BRAND`), e.g. `magento`. It names `/opt/BRAND`, the compose project, the database, users, queue vhost and search index prefix.
 ```
 curl -fLo docker.sh https://raw.githubusercontent.com/magenx/Magento-2-docker-configuration/main/docker.sh
-REGISTRY_PASSWORD=<PAT> TUNNEL_TOKEN=<token> bash docker.sh BRAND --domain shop.example.com \
+REGISTRY_PASSWORD=<token> TUNNEL_TOKEN=<token> bash docker.sh BRAND --domain shop.example.com \
   --stack-repository ghcr.io/<provider>/magento-stack --code-repository ghcr.io/<owner>/<shop>-release \
-  --registry-user <github user> --leader --install
+  --registry-user <registry user> --leader --install
+```
+The shop's code on another registry or with its own token, e.g. Docker Hub:
+```
+REGISTRY_PASSWORD=<platform token> CODE_REGISTRY_PASSWORD=<shop token> bash docker.sh BRAND --domain shop.example.com \
+  --stack-repository ghcr.io/<provider>/magento-stack --code-repository docker.io/<namespace>/<shop>-release \
+  --registry-user <platform user> --code-registry-user <shop user> --leader --install
 ```
 Options:
 - `--install`: new shop, the first code deploy runs `setup:install` on the empty database. Leave it out to move an existing shop here (Step 2).
@@ -97,7 +103,7 @@ What the script does, in order:
 4. Installs cosign, cachetool and magenx-deputy-go with `scripts/install_tools.sh` (pinned versions, sha256 checked) and the cosign public key as `/etc/magenx-deputy-go/cosign.pub`.
 5. Seeds the server files in `/opt/BRAND/stack/shared`: `--customer` files, `DOMAIN` in `.env.customer`, `TUNNEL_TOKEN` in `.env.secrets`. Existing files are kept.
 6. Until the first Magento release, `/opt/BRAND/magento/public/current` points at an empty placeholder release, so php-fpm and cron start.
-7. Writes `/etc/magenx-deputy-go/config.yaml`, `/etc/magenx-deputy-go/env` (`REGISTRY_PASSWORD`, `IS_LEADER`, mode 600) and the `magenx-deputy-go` systemd unit. Adds alias `doco='magenx-deputy-go compose --'` (docker compose of the deployed stack, from any folder), `STACK_ENV`, `COMPOSE_ENV_FILES` and `COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml` to `~/.bashrc`.
+7. Writes `/etc/magenx-deputy-go/config.yaml`, `/etc/magenx-deputy-go/env` (`REGISTRY_PASSWORD`, `CODE_REGISTRY_PASSWORD`, `IS_LEADER`, mode 600) and the `magenx-deputy-go` systemd unit. Adds alias `doco='magenx-deputy-go compose --'` (docker compose of the deployed stack, from any folder), `STACK_ENV`, `COMPOSE_ENV_FILES` and `COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml` to `~/.bashrc`.
 8. `magenx-deputy-go bootstrap -skip-code` deploys the stack tag to `/opt/BRAND/stack/releases/vX.Y.Z` and links it as `/opt/BRAND/stack/current`. The bundle's `deputy-stack.yaml` creates what is missing:
    - `.env.customer` and `custom/` from their templates, `custom/` with an ACL for the container user (host UID `165532`, userns-remap);
    - `.env.secrets` with random passwords for MariaDB, Valkey and RabbitMQ, the admin path, profiler key, varnish secret, `CRYPT_KEY` and `GRAPHQL_ID_SALT`. A key that is missing or empty is generated, an existing value is never changed;
@@ -281,10 +287,10 @@ doco down
 <br />
 
 # :package: Build, test and release images
-For a per-customer repository: images are built in GitHub Actions, pushed to `ghcr.io` and the server only pulls them.  
+For a per-customer repository: images are built in GitHub Actions, pushed to the image registry (variable `IMAGE_REGISTRY`, default `ghcr.io/<owner>`) and the server only pulls them.  
 `.github/workflows/release.yml` runs on every push to `main`:
 1. [release-please](https://github.com/googleapis/release-please) keeps a release PR from [conventional commits](https://www.conventionalcommits.org/) (`fix:` patch, `feat:` minor, `feat!:` major). Merging it creates a **draft** release and tag `vX.Y.Z`.
-2. `scripts/image_fingerprint.sh` hashes the inputs of each image: build args the Dockerfile declares (incl. base image digests), target, build context files and build secret. Images are tagged `ghcr.io/<owner>/BRAND-<service>:<fingerprint>`. A tag that already exists is reused, only changed images are built, with `docker buildx bake` from `docker-compose.yml` and a registry layer cache (`:buildcache`).
+2. `scripts/image_fingerprint.sh` hashes the inputs of each image: build args the Dockerfile declares (incl. base image digests), target, build context files and build secret. Images are tagged `<IMAGE_REGISTRY>/BRAND-<service>:<fingerprint>`. A tag that already exists is reused, only changed images are built, with `docker buildx bake` from `docker-compose.yml` and a registry layer cache (`:buildcache`).
 3. Scans the changed images with [Trivy](https://trivy.dev) (`scripts/scan_images.sh`, vulnerabilities only). A CRITICAL or HIGH CVE that has a fixed version fails the build, CVEs without a fix are listed in the job summary.
 4. Starts the stack with `docker-compose.ci.yml` (json-file logging, varnish and the private admin vhost on localhost), waits for all health checks, checks php extensions, composer, `nginx -t` and `cloudflared version`, then the private admin vhost: `/` answers 404, `/rabbitmq/` the RabbitMQ UI and `/mariadb/` the Adminer login page. Generates an SPDX SBOM of every image with [Syft](https://github.com/anchore/syft).
 5. Pushes the new images and tags all 12 (`adminer` included, whatever `COMPOSE_PROFILES` says) with the release version as well (`BRAND-<service>:X.Y.Z`, same digest as the fingerprint tag). Signs every image digest with [cosign](https://github.com/sigstore/cosign) and attaches its SBOM as a signed attestation; digests that already verify are skipped. Attaches `docker-compose.release.yml` with the digests of all images and `sbom.tar.gz` (one SPDX file per image) to the draft release. Unchanged images keep their digest, so the server does not recreate those containers.
@@ -301,6 +307,7 @@ Repository setup:
 - Variable `BUILD_RUNNER`: `ubuntu-latest` (amd64, default) or `ubuntu-24.04-arm` (arm64), same arch as the server.
 - Variable `BUILD_EPOCH` (optional, default `0`): bump it to rebuild all images on the next release. The fingerprint does not see unpinned downloads during the build (apt packages, n98-magerun2).
 - Secrets `DHI_USER`, `DHI_PAT`: `dhi.io` login.
+- Image registry (`scripts/ci_registry.sh`): variable `IMAGE_REGISTRY`, `<registry host>/<namespace>`, default `ghcr.io/<repository owner>` with the workflow token (`packages: write`). Docker Hub: `IMAGE_REGISTRY=docker.io/<namespace>` (one repository per image, `BRAND-<service>`, created on the first push with the namespace's default visibility), variable `REGISTRY_USERNAME` and secret `REGISTRY_PASSWORD`, an access token with write access to these repositories. The stack bundle (`DEPUTY_OCI_REPOSITORY`) must be on the same registry.
 - No secret is built into the images: the release workflow generates throwaway passwords for its test run. A `BUILD_SECRETS` secret from an earlier release is no longer read and can be deleted.
 - cosign key pair, once per repository (cosign from `bash scripts/install_tools.sh cosign`):
   ```
@@ -328,7 +335,7 @@ The images are built once from the master `.env` and run for every customer and 
 - Outside this repository: point the staging host name at the staging server or load balancer, and set Magento's base URLs on the staging database to it.
 - New environment: commit `.env.ENV`, then `docker.sh BRAND --env ENV` on its servers.
 
-Deploy a release on a server by hand, without deputy (`.env.customer` and `.env.secrets` stay on the server, `docker login ghcr.io` with a classic PAT with `read:packages`):
+Deploy a release on a server by hand, without deputy (`.env.customer` and `.env.secrets` stay on the server, `docker login` to the image registry with a read-only token):
 ```
 gh release download vX.Y.Z -p docker-compose.release.yml --clobber
 bash scripts/verify_release.sh docker-compose.release.yml
@@ -358,17 +365,18 @@ cosign verify-attestation --key cosign/cosign.pub --insecure-ignore-tlog=true --
 3. Deputy downloads the bundle and checks its sha256 and signature. It applies the bundle's `deputy-stack.yaml` (server files, generated secrets, Magento folders), verifies every image with cosign, pulls, switches `/opt/BRAND/stack/current` to `releases/vX.Y.Z` and runs `up -d --no-build --wait`. If `up` or its health check fails, it starts the previous release again.
 
 Repository setup:
-- Variable `DEPUTY_OCI_REPOSITORY`, a ghcr.io repository such as `ghcr.io/<provider>/magento-stack`. The workflow logs in with `GITHUB_TOKEN` (`packages: write`). Optional `DEPUTY_OCI_TAG` (default `production`). An existing package needs write access for this repository (package settings, Manage Actions access).
+- Variable `DEPUTY_OCI_REPOSITORY`, a repository on the image registry such as `ghcr.io/<provider>/magento-stack` or `docker.io/<provider>/magento-stack`. The workflow logs in with the image registry login: `GITHUB_TOKEN` (`packages: write`) for ghcr.io, else `REGISTRY_USERNAME` and `REGISTRY_PASSWORD`. Optional `DEPUTY_OCI_TAG` (default `production`). An existing package needs write access for this repository (package settings, Manage Actions access).
 - Optional variable `DEPUTY_URLS`: base URLs of the servers' deputy, space or comma separated, for the check and wait after the tag moved.
 - Platform images: every customer server follows the same stack tag. For a staged rollout, give a few servers another tag (`watch.stack_tag: canary`) and move it first: `crane tag <DEPUTY_OCI_REPOSITORY>:vX.Y.Z canary`.
 
 `docker.sh` sets up the server (Step 1). The stack part of the `/etc/magenx-deputy-go/config.yaml` it writes:
 ```yaml
-oci:
-  username: <github user>                  # classic PAT with read:packages in REGISTRY_PASSWORD
+oci:                                       # the shop's code
+  username: <registry user>                # --code-registry-user, default --registry-user
+  password_env: CODE_REGISTRY_PASSWORD
 stack:
   enabled: true
-  oci_repository: ghcr.io/<provider>/magento-stack
+  oci_repository: ghcr.io/<provider>/magento-stack   # pulled with the stack registry login below
   dir: /opt/BRAND/stack
   shared_dir: /opt/BRAND/stack/shared      # server files of deputy-stack.yaml, linked into every release
   manifest_roots: [/opt/BRAND]             # deputy-stack.yaml dirs may only be created below these
@@ -382,7 +390,7 @@ stack:
   confirm_services: [mariadb, opensearch]
 ```
 - `cosign/cosign.pub` copied to `stack.cosign_public_key`: deputy never takes the key from the bundle it checks.
-- Registry login for the pulls: `stack.registry_username` with the PAT in `REGISTRY_PASSWORD` in `/etc/magenx-deputy-go/env`, or `docker login ghcr.io` once. One read-only PAT per server, for a user that can read the platform packages (and the customer's code package, `deploy.oci_repository`).
+- Registry login for the pulls: `stack.registry` (the host of `--stack-repository`) with `stack.registry_username` and the token in `REGISTRY_PASSWORD` for the stack bundle and the images, `oci.username` with `CODE_REGISTRY_PASSWORD` for the shop's code (`deploy.oci_repository`), both in `/etc/magenx-deputy-go/env`. Read-only tokens; one token for both when the code is on the same registry.
 - `deputy-stack.yaml` in the bundle lists what the stack needs on a server: the customer files and `.env.secrets` (in `stack.shared_dir`, linked into every release), the keys to generate, and the Magento folders with owner, mode and ACL. Deputy creates what is missing on every stack deploy and never overwrites a server file or a secret value. Compose resolves `./custom/php.ini` through the link, so the bind mounts work unchanged. Deputy does not fetch the customer repository: update `.env.customer` and `custom/` in `/opt/BRAND/stack/shared` (or `docker.sh --customer` on a new server), then `doco restart php cron varnish` from `/opt/BRAND/stack/current`.
 - Code deploys (`deploy` in the config): `scripts/magento_db.sh` of the deployed stack is the leader's `pre_switch_commands`, see Step 3.
 - `pre_up_commands` run in the new release before `up`: `check_env_overrides.sh` stops a release whose `.env.customer` or `.env.staging` sets a value built into the images.
@@ -417,7 +425,7 @@ One provider builds one image set from one master `.env` and runs it for many cu
 - `custom/` is readable by the containers through an ACL for host UID `165532` (userns-remap), set by deputy from `deputy-stack.yaml` on every stack deploy. Its default entries cover files added or replaced later (editors, copies).
 - A missing `custom/php.ini` or `custom/varnish.vcl` stops the container (`bind source path does not exist`), and docker creates no empty directory in its place.
 - After a change to `custom/`: `doco restart php cron varnish`. Check the VCL with `doco exec varnish varnishadm vcl.list`. A compile error stops varnish, and `doco logs varnish` shows it.
-- The server pulls the platform images and needs read access to the platform packages (PAT with `read:packages`). It does not log in to `dhi.io`.
+- The server pulls the platform images and needs read access to the platform repositories (a read-only token). It does not log in to `dhi.io`.
 - Deploys: [magenx-deputy-go](#automatic-deploys-with-magenx-deputy-go) follows the platform's stack tag. By hand, with the platform release's lock file:
   ```
   gh release download vX.Y.Z -R <provider>/<platform-repo> -p docker-compose.release.yml --clobber

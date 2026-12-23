@@ -42,12 +42,22 @@ jobs:
           INSTALL_DIR="$RUNNER_TEMP/bin" bash scripts/install_tools.sh cosign trivy
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      - name: Login to ghcr.io
+      - name: Set image registry
+        env:
+          IMAGE_REGISTRY_VAR: ${{ vars.IMAGE_REGISTRY }}
+          DEPUTY_OCI_REPOSITORY: ${{ vars.DEPUTY_OCI_REPOSITORY }}
+          REGISTRY_USERNAME: ${{ vars.REGISTRY_USERNAME }}
+          HAS_REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD != '' }}
+        run: bash scripts/ci_registry.sh
+
+      - name: Login to the image registry
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
+          registry: ${{ env.REGISTRY_HOST }}
+          # vars.REGISTRY_USERNAME and secrets.REGISTRY_PASSWORD (Docker Hub, any other registry), else the workflow
+          # token for ghcr.io
+          username: ${{ vars.REGISTRY_USERNAME || github.actor }}
+          password: ${{ secrets.REGISTRY_PASSWORD || github.token }}
 
       - name: Get the latest release lock file
         id: release
