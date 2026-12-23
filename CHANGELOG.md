@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.1](https://github.com/magenx/Magento-2-docker-configuration/compare/v2.2.0...v2.2.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* magento_db.sh imports app/etc/config.php when it changed ([#343](https://github.com/magenx/Magento-2-docker-configuration/issues/343)) ([ecc60c4](https://github.com/magenx/Magento-2-docker-configuration/commit/ecc60c44f542db9868152872b1de83989e00f87a))
+
 ## [2.2.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v2.1.0...v2.2.0) (2026-12-23)
 
 
