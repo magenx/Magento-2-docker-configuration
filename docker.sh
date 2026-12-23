@@ -7,15 +7,19 @@
 # Safe to run again: it keeps an existing daemon.json, secrets and customer files and rewrites the deputy config.
 #
 # Usage, as root:
-#   REGISTRY_PASSWORD=<PAT> bash docker.sh BRAND --domain DOMAIN \
+#   REGISTRY_PASSWORD=<token> bash docker.sh BRAND --domain DOMAIN \
 #     --stack-repository ghcr.io/<provider>/<brand>-stack --code-repository ghcr.io/<owner>/<shop>-release \
-#     --registry-user <github user> [options]
+#     --registry-user <registry user> [options]
 #
 #   BRAND                   the platform name of the stack's master .env (BRAND), e.g. magento: /opt/BRAND
 #   --domain DOMAIN         shop domain: written to .env.customer when the server has none
 #   --stack-repository REF  the stack bundle (DEPUTY_OCI_REPOSITORY of the release workflow)
 #   --code-repository REF   the Magento releases of this shop
-#   --registry-user USER    registry user of REGISTRY_PASSWORD, a classic PAT with read:packages only
+#   --registry-user USER    registry user of REGISTRY_PASSWORD, a read-only token of the platform: the stack bundle
+#                           and images (ghcr.io: a classic PAT with read:packages; Docker Hub: an access token)
+#   --code-registry-user USER
+#                           registry user of CODE_REGISTRY_PASSWORD, a read-only token of the shop's code, when the
+#                           code is on another registry or has its own token (default: the platform login)
 #   --env ENV               the server's environment (default production): code tag ENV, loads the committed .env.ENV
 #   --stack-tag TAG         the stack tag to follow (default production)
 #   --customer DIR          copy .env.customer and custom/ of the customer's repository checkout to the server
@@ -29,6 +33,7 @@
 #   --non-interactive       or MAGENX_NONINTERACTIVE=1: accepts the terms, keeps old config files on apt upgrade
 # Optional environment: TUNNEL_TOKEN (Cloudflare Tunnel, written to .env.secrets when it has none; without one
 # cloudflared is not deployed), DEPUTY_VERSION (overrides the pin in scripts/install_tools.sh).
+# Registries: any OCI registry; Docker Hub repositories are docker.io/<namespace>/<repository>.
 # # ---------------------------------------------------------------------------------------------------------------------#
 
 set -euo pipefail
@@ -40,7 +45,8 @@ die() { echo "docker.sh: $*" >&2; exit 1; }
 
 [ "${EUID}" -eq 0 ] || die "run as root"
 
-BRAND="" DOMAIN="" STACK_REPOSITORY="" CODE_REPOSITORY="" REGISTRY_USER="" CUSTOMER_DIR="" COSIGN_KEY=""
+BRAND="" DOMAIN="" STACK_REPOSITORY="" CODE_REPOSITORY="" REGISTRY_USER="" CODE_REGISTRY_USER="" CUSTOMER_DIR=""
+COSIGN_KEY=""
 STACK_ENV="${STACK_ENV:-production}" STACK_TAG="production" IS_LEADER="false" INSTALL=0 LISTEN="127.0.0.1:8082"
 SOURCE="https://raw.githubusercontent.com/magenx/Magento-2-docker-configuration/main"
 NONINTERACTIVE="${MAGENX_NONINTERACTIVE:-}"
@@ -51,6 +57,7 @@ while [ "$#" -gt 0 ]; do
     --stack-repository) need_value "$@"; STACK_REPOSITORY="$2"; shift ;;
     --code-repository) need_value "$@"; CODE_REPOSITORY="$2"; shift ;;
     --registry-user) need_value "$@"; REGISTRY_USER="$2"; shift ;;
+    --code-registry-user) need_value "$@"; CODE_REGISTRY_USER="$2"; shift ;;
     --env) need_value "$@"; STACK_ENV="$2"; shift ;;
     --stack-tag) need_value "$@"; STACK_TAG="$2"; shift ;;
     --customer) need_value "$@"; CUSTOMER_DIR="$2"; shift ;;
@@ -72,17 +79,33 @@ done
 [[ "${DOMAIN}" =~ ^[A-Za-z0-9.-]+$ ]] || die "--domain is required, e.g. --domain shop.example.com"
 for ref in "${STACK_REPOSITORY}" "${CODE_REPOSITORY}"; do
   [[ "${ref}" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+$ ]] || die "--stack-repository and --code-repository are required, e.g. ghcr.io/acme/magento-stack"
+  # the registry host is the part before the first /: docker.io/acme/magento-stack, not acme/magento-stack
+  host="${ref%%/*}"
+  [[ "${host}" == *.* || "${host}" == *:* || "${host}" == localhost ]] \
+    || die "${ref}: start with the registry host, e.g. docker.io/${ref} or ghcr.io/${ref}"
 done
 [[ "${REGISTRY_USER}" =~ ^[A-Za-z0-9_.-]+$ ]] || die "--registry-user is required"
+[ -z "${CODE_REGISTRY_USER}" ] || [[ "${CODE_REGISTRY_USER}" =~ ^[A-Za-z0-9_.-]+$ ]] || die "invalid --code-registry-user"
 [ -z "${CUSTOMER_DIR}" ] || [ -d "${CUSTOMER_DIR}" ] || die "--customer ${CUSTOMER_DIR} is not a directory"
 [ -z "${COSIGN_KEY}" ] || [ -f "${COSIGN_KEY}" ] || die "--cosign-key ${COSIGN_KEY} not found"
 
 if [ -z "${REGISTRY_PASSWORD:-}" ]; then
-  [ -z "${NONINTERACTIVE}" ] || die "set REGISTRY_PASSWORD, a classic PAT with read:packages only"
-  read -r -s -p "  Registry token of ${REGISTRY_USER} (read:packages): " REGISTRY_PASSWORD
+  [ -z "${NONINTERACTIVE}" ] || die "set REGISTRY_PASSWORD, a read-only token of the platform registry"
+  read -r -s -p "  Registry token of ${REGISTRY_USER} for ${STACK_REPOSITORY%%/*} (read-only): " REGISTRY_PASSWORD
   echo
 fi
 [[ "${REGISTRY_PASSWORD}" =~ ^[A-Za-z0-9_.-]+$ ]] || die "REGISTRY_PASSWORD must be a token ([A-Za-z0-9_.-])"
+# the shop's code: its own login with --code-registry-user, else the platform one
+if [ -n "${CODE_REGISTRY_USER}" ]; then
+  if [ -z "${CODE_REGISTRY_PASSWORD:-}" ]; then
+    [ -z "${NONINTERACTIVE}" ] || die "set CODE_REGISTRY_PASSWORD, a read-only token of ${CODE_REPOSITORY}"
+    read -r -s -p "  Registry token of ${CODE_REGISTRY_USER} for ${CODE_REPOSITORY} (read-only): " CODE_REGISTRY_PASSWORD
+    echo
+  fi
+  [[ "${CODE_REGISTRY_PASSWORD}" =~ ^[A-Za-z0-9_.-]+$ ]] || die "CODE_REGISTRY_PASSWORD must be a token ([A-Za-z0-9_.-])"
+else
+  CODE_REGISTRY_USER="${REGISTRY_USER}" CODE_REGISTRY_PASSWORD="${REGISTRY_PASSWORD}"
+fi
 
 # the layout of the stack's .env: DOCKER_CONFIG_ROOT=/opt/${BRAND}, MAGENTO_ROOT_PATH=${DOCKER_CONFIG_ROOT}/magento
 ROOT="/opt/${BRAND}"
@@ -227,9 +250,10 @@ watch:
   check_path: /check
   status_path: /status
 
+# the shop's code (deploy.oci_repository); the stack bundle and images use the stack registry login below
 oci:
-  username: $(q "${REGISTRY_USER}")
-  password_env: REGISTRY_PASSWORD
+  username: $(q "${CODE_REGISTRY_USER}")
+  password_env: CODE_REGISTRY_PASSWORD
 
 deploy:
   root_dir: /opt
@@ -290,7 +314,8 @@ EOF
 mv -f "${cfg}" "${CONFIG}"
 envf=$(mktemp "${CONF_DIR}/.env.XXXXXX")
 chmod 600 "${envf}"
-printf 'REGISTRY_PASSWORD=%s\nIS_LEADER=%s\n' "${REGISTRY_PASSWORD}" "${IS_LEADER}" > "${envf}"
+printf 'REGISTRY_PASSWORD=%s\nCODE_REGISTRY_PASSWORD=%s\nIS_LEADER=%s\n' "${REGISTRY_PASSWORD}" "${CODE_REGISTRY_PASSWORD}" \
+  "${IS_LEADER}" > "${envf}"
 mv -f "${envf}" "${ENV_FILE}"
 
 cat > "${UNIT}" <<EOF
