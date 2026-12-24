@@ -229,7 +229,6 @@ q() { printf "'%s'" "${1//\'/\'\'}"; }
 ENV_FILES="'.env', '.env.customer'"
 [ "${STACK_ENV}" = "production" ] || ENV_FILES="${ENV_FILES}, '.env.${STACK_ENV}'"
 ENV_FILES="${ENV_FILES}, '.env.secrets'"
-COMPOSE_ENV_FILES="$(tr -d "' " <<< "${ENV_FILES}")"
 # docker compose of the deployed stack, with its lock file and env files (deputy compose)
 COMPOSE="${BINARY} compose -config ${CONFIG} --"
 # bin/magento of the new release in the magento CLI container
@@ -356,17 +355,25 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 
-echo "shell: doco, docker compose of the deployed stack from any folder"
-# ~/.bashrc covers non-login shells too (screen, su without -); login shells source it from ~/.bash_profile
+echo "command: doco, docker compose of the deployed stack from any folder"
+# a command, not a shell alias: it works in every shell, in scripts, cron and sudo, with no profile to load.
+# magenx-deputy-go compose finds the stack folder, its compose files, lock file and env files itself
+cat > "${BINARY%/*}/doco" <<EOF
+#!/bin/sh
+# written by docker.sh: docker compose of the deployed stack, e.g. doco ps, doco run --rm magento cache:flush
+exec ${BINARY} compose -config ${CONFIG} -- "\$@"
+EOF
+chmod 0755 "${BINARY%/*}/doco"
+# earlier docker.sh versions wrote an alias and exports to ~/.bashrc, and a ~/.bash_profile that only loads it,
+# which hides root's ~/.profile from login shells: remove them
 HOME="${HOME:-$(getent passwd root | cut -d: -f6)}"
 sed -i '/^alias doco=/d; /^export STACK_ENV=/d; /^export COMPOSE_ENV_FILES=/d; /^export COMPOSE_FILE=/d' ~/.bashrc 2>/dev/null || true
-{
-  echo "alias doco='${BINARY} compose --'"
-  echo "export STACK_ENV=${STACK_ENV}"
-  echo "export COMPOSE_ENV_FILES=${COMPOSE_ENV_FILES}"
-  echo "export COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml"
-} >> ~/.bashrc
-grep -qF '.bashrc' ~/.bash_profile 2>/dev/null || echo '[ -f ~/.bashrc ] && . ~/.bashrc' >> ~/.bash_profile
+[ "$(cat ~/.bash_profile 2>/dev/null)" != '[ -f ~/.bashrc ] && . ~/.bashrc' ] || rm -f ~/.bash_profile
+# STACK_ENV for the scripts run by hand (scripts/opcache.sh, opensearch/os, rabbitmq/create_user.sh): every login
+# reads /etc/environment (pam_env), whatever the shell
+touch /etc/environment
+sed -i '/^STACK_ENV=/d' /etc/environment
+echo "STACK_ENV=${STACK_ENV}" >> /etc/environment
 
 echo "deputy: deploy the stack (tag ${STACK_TAG}), then start the service"
 set -a

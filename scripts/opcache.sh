@@ -8,7 +8,7 @@
 # PHP_IMAGE is a dhi.io image: docker login dhi.io
 set -euo pipefail
 . .env
-# .env.customer overrides the master .env, the environment's .env.ENV both (STACK_ENV from ~/.bashrc, see docker.sh)
+# .env.customer overrides the master .env, the environment's .env.ENV both (STACK_ENV from /etc/environment, see docker.sh)
 [ ! -f .env.customer ] || . .env.customer
 [ ! -f ".env.${STACK_ENV:-production}" ] || . ".env.${STACK_ENV:-production}"
 
