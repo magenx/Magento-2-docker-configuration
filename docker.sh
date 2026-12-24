@@ -369,11 +369,8 @@ chmod 0755 "${BINARY%/*}/doco"
 HOME="${HOME:-$(getent passwd root | cut -d: -f6)}"
 sed -i '/^alias doco=/d; /^export STACK_ENV=/d; /^export COMPOSE_ENV_FILES=/d; /^export COMPOSE_FILE=/d' ~/.bashrc 2>/dev/null || true
 [ "$(cat ~/.bash_profile 2>/dev/null)" != '[ -f ~/.bashrc ] && . ~/.bashrc' ] || rm -f ~/.bash_profile
-# STACK_ENV for the scripts run by hand (scripts/opcache.sh, opensearch/os, rabbitmq/create_user.sh): every login
-# reads /etc/environment (pam_env), whatever the shell
-touch /etc/environment
-sed -i '/^STACK_ENV=/d' /etc/environment
-echo "STACK_ENV=${STACK_ENV}" >> /etc/environment
+# STACK_ENV is not exported: scripts/opcache.sh, opensearch/os and rabbitmq/create_user.sh read watch.code_tag of
+# the deputy config
 
 echo "deputy: deploy the stack (tag ${STACK_TAG}), then start the service"
 set -a
