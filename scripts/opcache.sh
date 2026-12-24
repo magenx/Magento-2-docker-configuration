@@ -8,7 +8,10 @@
 # PHP_IMAGE is a dhi.io image: docker login dhi.io
 set -euo pipefail
 . .env
-# .env.customer overrides the master .env, the environment's .env.ENV both (STACK_ENV from ~/.bashrc, see docker.sh)
+# the server's environment: STACK_ENV when set, else code_tag of the deputy config that docker.sh writes, else production
+STACK_ENV="${STACK_ENV:-$(sed -n "s/^ *code_tag: '\(.*\)'\$/\1/p" /etc/magenx-deputy-go/config.yaml 2> /dev/null | head -1 || true)}"
+STACK_ENV="${STACK_ENV:-production}"
+# .env.customer overrides the master .env, the environment's .env.ENV both
 [ ! -f .env.customer ] || . .env.customer
 [ ! -f ".env.${STACK_ENV:-production}" ] || . ".env.${STACK_ENV:-production}"
 
