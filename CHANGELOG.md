@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.0](https://github.com/magenx/Magento-2-docker-configuration/compare/v2.2.1...v2.3.0) (2026-12-24)
+
+
+### Features
+
+* Server check script, doco as a command ([#345](https://github.com/magenx/Magento-2-docker-configuration/issues/345)) ([aadbaf3](https://github.com/magenx/Magento-2-docker-configuration/commit/aadbaf3385adf0f82e593ed98878307bded51ddb))
+
 ## [2.2.1](https://github.com/magenx/Magento-2-docker-configuration/compare/v2.2.0...v2.2.1) (2026-12-23)
 
 
