@@ -93,6 +93,7 @@ Options:
 - `--customer DIR`: copy `.env.customer` and `custom/` of a checkout of the customer's repository to the server.
 - `--cosign-key FILE` or `--source URL`: the release workflow's public key, by default `cosign/cosign.pub` of this repository; `--source` is the raw base URL of a fork.
 - `--listen ADDR`: deputy `POST /check` and `GET /status` (default `127.0.0.1:8082`).
+- `--profiles LIST`: compose profiles deputy starts, e.g. `backup` (see [Backups](#floppy_disk-backups)) or `adminer,backup`; `none` for none. A run without it keeps the profiles of the current deputy config.
 - `--non-interactive`: for cloud-init and other unattended installs (accepts the terms, keeps old config files on apt upgrade).
 - `TUNNEL_TOKEN`: the Cloudflare Tunnel token, see [Private admin access](#lock-private-admin-access-cloudflare). Without one cloudflared is not deployed.
 
@@ -174,7 +175,7 @@ What runs, built by the release workflow:
   doco run --rm magento cache:flush
   ```
 - **valkey** with 2 targets: `cache` (volatile, `allkeys-lru`) and `session` (RDB + AOF persistence, `noeviction`: a full session store fails new writes instead of logging shoppers out, so size `VALKEY_SESSION_SIZE` with headroom).
-- **mariadb** with every commit on disk before the shop sees it (`innodb_flush_log_at_trx_commit=1`, `sync_binlog=1`) and the binary log on (`mariadb-bin.*` in the `mariadb` volume, ROW format, compressed): a backup of a full copy plus the binary log restores up to the second before a crash or a bad statement. The server keeps 2 days of binary log, at most 5G (`max_binlog_total_size`); ship it off the server with the backup. `stop_grace_period: 60s` gives InnoDB a clean shutdown on `docker stop`.
+- **mariadb** with every commit on disk before the shop sees it (`innodb_flush_log_at_trx_commit=1`, `sync_binlog=1`) and the binary log on (`mariadb-bin.*` in the `mariadb` volume, ROW format, compressed): a backup of a full copy plus the binary log restores up to the second before a crash or a bad statement. The server keeps 2 days of binary log, at most 5G (`max_binlog_total_size`); [Backups](#floppy_disk-backups) ship it off the server. `stop_grace_period: 60s` gives InnoDB a clean shutdown on `docker stop`.
 
 <br />
 
@@ -289,6 +290,48 @@ doco down
 
 <br />
 
+# :floppy_disk: Backups
+
+The `backup` service (profile `backup`, `backup/backup.sh`) backs up the shop database with [restic](https://restic.net) to a repository off the server, e.g. an S3 bucket (Hetzner Object Storage, AWS S3, any S3-compatible storage):
+- a full `mariadb-dump` every night at `BACKUP_DUMP_TIME` (`TIMEZONE`), streamed into restic, with the binary log position of the dump (`--master-data=2`);
+- the binary log files of the `mariadb` volume (mounted read-only) every `BACKUP_BINLOG_INTERVAL` seconds (60): at most this much of the last orders is lost when the server is lost;
+- `restic forget` after each dump (`BACKUP_KEEP_DAILY` 14, `_WEEKLY` 8, `_MONTHLY` 6), `prune` and `check` on Sundays. restic encrypts, deduplicates and compresses everything.
+
+A restore imports the latest dump before a point in time and replays the binary log from the dump's position up to it: the database as it was at that second, e.g. just before a bad import or a deleted table.
+
+Set it up on the leader only, one backup per database:
+1. A bucket, with its own access keys for this server. Hetzner: Object Storage, a bucket in another location than the server.
+2. `/opt/BRAND/stack/shared/.env.customer`: `BACKUP_REPOSITORY="s3:https://fsn1.your-objectstorage.com/<bucket>/<shop>-production"` (its own path per server and environment) and `BACKUP_S3_REGION="fsn1"` when the provider needs a region.
+3. `/opt/BRAND/stack/shared/.env.secrets`: `BACKUP_PASSWORD` (the restic repository password, e.g. `openssl rand -base64 32`), `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`.
+4. `bash docker.sh BRAND ... --profiles backup` (the other options as before): deputy starts the `backup` service on the next stack deploy. The first run creates the repository and takes a dump.
+
+> [!WARNING]
+> Keep a copy of `BACKUP_PASSWORD` and of the repository URL outside the server, e.g. in a password manager. Without the password no backup can be read, and the server that holds it is the one a restore replaces.
+
+> [!NOTE]
+> The S3 keys of the server can delete backups: restic `prune` needs to. Turn on versioning or object lock of the bucket, with a lifecycle rule that removes old versions, so that someone with the keys cannot remove the backups for good.
+
+Status, e.g. after a deploy (`scripts/deploy_check.sh` runs it too):
+```
+doco exec backup backup.sh status
+doco run --rm backup snapshots
+doco run --rm backup restic stats
+```
+`status` exits 1 when the last binary log snapshot is older than a few intervals, the last dump older than 26 hours, or a step failed. The service has no healthcheck: a failing backup, e.g. an S3 outage, must not stop or roll back a stack deploy. Watch `status` or the `backup` lines of the syslog instead.
+
+Restore, on the same server or a new one set up with the same `BACKUP_REPOSITORY`, `BACKUP_PASSWORD` and S3 keys (`--profiles` without `backup` until the restore is done). The time is in `TIMEZONE`; without `--time` the restore goes to the end of the binary log, e.g. after the server was lost:
+```
+doco stop php cron backup
+doco run --rm backup restore --time "2026-12-26 14:05:00"
+doco start backup cron php
+doco run --rm magento cache:flush
+```
+It shows the dump and binary log snapshot it uses and asks before it drops the database. `--dump-only` restores the dump alone. The restored database starts a new lineage: the backup service takes a new dump first, and the binary log of the old history stays in the repository under its own lineage tag.
+
+Every backup belongs to a lineage, one continuous binary log of one database. A binary log that starts again at a lower number (a new database volume, `RESET MASTER`) starts a new lineage with a new dump, and a server without backup state refuses a repository that has backups already: restore them, or use a new `BACKUP_REPOSITORY` path.
+
+<br />
+
 # :package: Build, test and release images
 For a per-customer repository: images are built in GitHub Actions, pushed to the image registry (variable `IMAGE_REGISTRY`, default `ghcr.io/<owner>`) and the server only pulls them.  
 `.github/workflows/release.yml` runs on every push to `main`:
@@ -296,11 +339,11 @@ For a per-customer repository: images are built in GitHub Actions, pushed to the
 2. `scripts/image_fingerprint.sh` hashes the inputs of each image: build args the Dockerfile declares (incl. base image digests), target, build context files and build secret. Images are tagged `<IMAGE_REGISTRY>/BRAND-<service>:<fingerprint>`. A tag that already exists is reused, only changed images are built, with `docker buildx bake` from `docker-compose.yml` and a registry layer cache (`:buildcache`).
 3. Scans the changed images with [Trivy](https://trivy.dev) (`scripts/scan_images.sh`, vulnerabilities only). A CRITICAL or HIGH CVE that has a fixed version fails the build, CVEs without a fix are listed in the job summary.
 4. Starts the stack with `docker-compose.ci.yml` (json-file logging, varnish and the private admin vhost on localhost), waits for all health checks, checks php extensions, composer, `nginx -t` and `cloudflared version`, then the private admin vhost: `/` answers 404, `/rabbitmq/` the RabbitMQ UI and `/mariadb/` the Adminer login page. Generates an SPDX SBOM of every image with [Syft](https://github.com/anchore/syft).
-5. Pushes the new images and tags all 12 (`adminer` included, whatever `COMPOSE_PROFILES` says) with the release version as well (`BRAND-<service>:X.Y.Z`, same digest as the fingerprint tag). Signs every image digest with [cosign](https://github.com/sigstore/cosign) and attaches its SBOM as a signed attestation; digests that already verify are skipped. Attaches `docker-compose.release.yml` with the digests of all images and `sbom.tar.gz` (one SPDX file per image) to the draft release. Unchanged images keep their digest, so the server does not recreate those containers.
+5. Pushes the new images and tags all 13 (`adminer` and `backup` included, whatever `COMPOSE_PROFILES` says) with the release version as well (`BRAND-<service>:X.Y.Z`, same digest as the fingerprint tag). Signs every image digest with [cosign](https://github.com/sigstore/cosign) and attaches its SBOM as a signed attestation; digests that already verify are skipped. Attaches `docker-compose.release.yml` with the digests of all images and `sbom.tar.gz` (one SPDX file per image) to the draft release. Unchanged images keep their digest, so the server does not recreate those containers.
 6. With variable `DEPUTY_OCI_REPOSITORY`: pushes and signs the stack bundle for [magenx-deputy-go](#automatic-deploys-with-magenx-deputy-go).
 7. Publishes the release, then moves the stack bundle tag (with `DEPUTY_OCI_REPOSITORY`).
 
-`.github/workflows/build-test.yml` runs on every pull request (and by hand): it builds all 12 images from `.env.template` with placeholder values (`BRAND=ci`, `DOMAIN=ci.example.com`, local image refs, generated passwords), then runs steps 3 and 4. Nothing is pushed. It needs only the `DHI_USER` / `DHI_PAT` secrets, no `.env` and no `BUILD_IMAGES`. Pull requests from forks get no secrets and are skipped.
+`.github/workflows/build-test.yml` runs on every pull request (and by hand): it builds all 13 images from `.env.template` with placeholder values (`BRAND=ci`, `DOMAIN=ci.example.com`, local image refs, generated passwords), then runs steps 3 and 4. Nothing is pushed. It needs only the `DHI_USER` / `DHI_PAT` secrets, no `.env` and no `BUILD_IMAGES`. Pull requests from forks get no secrets and are skipped.
 
 `.github/workflows/image-scan.yml` runs every night on the images of the latest release: checks the signatures and SBOM attestations and scans for CVEs published since the release. Findings go into one open issue with label `image-cve`, which is updated and commented when they change and closed on a clean run.
 

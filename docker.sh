@@ -27,6 +27,8 @@
 #   --install               new shop: the first code deploy runs setup:install on the empty database
 #                           (scripts/magento_db.sh). Without it an empty database stops the deploy, for an import
 #   --listen ADDR           deputy POST /check and GET /status (default 127.0.0.1:8082)
+#   --profiles LIST         compose profiles deputy starts, comma separated, e.g. backup or adminer,backup; "none"
+#                           for none. Without it a run keeps the profiles of the current deputy config
 #   --source URL            raw base URL of the stack repository: scripts/install_tools.sh and cosign/cosign.pub
 #                           (default https://raw.githubusercontent.com/magenx/Magento-2-docker-configuration/main)
 #   --cosign-key FILE       the release workflow's public key, instead of cosign/cosign.pub from --source
@@ -46,7 +48,7 @@ die() { echo "docker.sh: $*" >&2; exit 1; }
 [ "${EUID}" -eq 0 ] || die "run as root"
 
 BRAND="" DOMAIN="" STACK_REPOSITORY="" CODE_REPOSITORY="" REGISTRY_USER="" CODE_REGISTRY_USER="" CUSTOMER_DIR=""
-COSIGN_KEY=""
+COSIGN_KEY="" PROFILES="" PROFILES_GIVEN=""
 STACK_ENV="${STACK_ENV:-production}" STACK_TAG="production" IS_LEADER="false" INSTALL=0 LISTEN="127.0.0.1:8082"
 SOURCE="https://raw.githubusercontent.com/magenx/Magento-2-docker-configuration/main"
 NONINTERACTIVE="${MAGENX_NONINTERACTIVE:-}"
@@ -62,6 +64,7 @@ while [ "$#" -gt 0 ]; do
     --stack-tag) need_value "$@"; STACK_TAG="$2"; shift ;;
     --customer) need_value "$@"; CUSTOMER_DIR="$2"; shift ;;
     --listen) need_value "$@"; LISTEN="$2"; shift ;;
+    --profiles) need_value "$@"; PROFILES="$2"; PROFILES_GIVEN=1; shift ;;
     --source) need_value "$@"; SOURCE="${2%/}"; shift ;;
     --cosign-key) need_value "$@"; COSIGN_KEY="$2"; shift ;;
     --leader) IS_LEADER="true" ;;
@@ -235,6 +238,13 @@ COMPOSE="${BINARY} compose -config ${CONFIG} --"
 MAGENTO="${COMPOSE} run --rm --no-deps -T -w {release_dir} magento"
 
 echo "deputy: ${CONFIG}"
+# the compose profiles: --profiles, else those of the config this run replaces
+if [ -z "${PROFILES_GIVEN}" ]; then
+  PROFILES=$(sed -n 's/^  profiles: \[\(.*\)\]$/\1/p' "${CONFIG}" 2> /dev/null | tr -d " '\"" | head -1)
+fi
+[ "${PROFILES}" != "none" ] || PROFILES=""
+[[ "${PROFILES}" =~ ^([a-z0-9_-]+(,[a-z0-9_-]+)*)?$ ]] || die "--profiles: comma separated profile names"
+[ -z "${PROFILES}" ] || say "compose profiles: ${PROFILES}"
 cfg=$(mktemp "${CONF_DIR}/.config.XXXXXX")
 chmod 600 "${cfg}"
 cat > "${cfg}" <<EOF
@@ -305,7 +315,7 @@ stack:
   registry_username: $(q "${REGISTRY_USER}")
   registry_password_env: REGISTRY_PASSWORD
   exclude_services: ${EXCLUDE}
-  profiles: []
+  profiles: [${PROFILES//,/, }]
   confirm_services: [${CONFIRM_SERVICES//,/, }]
   # .env.customer and .env.${STACK_ENV} cannot set a value built into the images
   pre_up_commands: ["bash scripts/check_env_overrides.sh"]

@@ -75,6 +75,14 @@ else
     esac
   done <<< "${services}"
 fi
+# backups (profile "backup"): the last dump and binary log snapshot, errors
+if grep -q '^backup ' <<< "${services}"; then
+  if out=$("${compose[@]}" exec -T backup backup.sh status 2>&1); then
+    ok "backup: $(grep -E '^(binary log|dump):' <<< "${out}" | tr -s ' ' | paste -sd ',' | sed 's/,/, /')"
+  else
+    bad "backup: $(grep -vE '^(repository|lineage):' <<< "${out}" | tr -s ' ' | paste -sd ';' | sed 's/;/; /g')"
+  fi
+fi
 grep -Eq "source: '?env\.php\.dist'?\$" "${CONFIG}" && ok "deputy links app/etc/env.php to env.php.dist" \
   || bad "the deputy config has no env.php.dist link: run docker.sh of the current stack again"
 
