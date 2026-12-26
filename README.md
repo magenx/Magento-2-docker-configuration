@@ -330,6 +330,49 @@ It shows the dump and binary log snapshot it uses and asks before it drops the d
 
 Every backup belongs to a lineage, one continuous binary log of one database. A binary log that starts again at a lower number (a new database volume, `RESET MASTER`) starts a new lineage with a new dump, and a server without backup state refuses a repository that has backups already: restore them, or use a new `BACKUP_REPOSITORY` path.
 
+### Test the backups
+A backup counts once a restore from it has worked. Run the checks in this order: 1 on every server with backups, 2 on staging, 3 once a month and after every change of the backup settings.
+
+1. **After turning it on.** From `/opt/BRAND/stack/current`:
+   ```bash
+   doco logs backup | tail                  # "lineage ...", "mariadb-dump BRAND", "dump done"
+   doco exec backup backup.sh status        # exits 0: binary log a minute ago, dump today
+   doco run --rm backup snapshots           # a dump group and a binary log group of this lineage
+   ```
+   Save a product in the admin or place a test order, wait `BACKUP_BINLOG_INTERVAL`, and run `status` again: the binary log snapshot is 0 or 1 minutes old. In the S3 console the bucket has the repository path with `config`, `data/`, `index/`, `snapshots/`.
+
+2. **Restore to a point in time, on staging.** It replaces the staging database. A marker table shows that the restore stops at the given second:
+   ```bash
+   cd /opt/BRAND/stack/current && . .env.secrets
+   db() { doco exec -T -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb mariadb -uroot -N BRAND -e "$1"; }
+   db "CREATE TABLE backup_drill (id INT PRIMARY KEY); INSERT INTO backup_drill VALUES (1)"
+   sleep 90
+   point=$(doco run --rm --no-deps --entrypoint date backup '+%F %T')   # in TIMEZONE, as the restore reads it
+   sleep 5
+   db "INSERT INTO backup_drill VALUES (2)"
+   sleep 90                                     # the binary log snapshot with row 2
+   doco stop php cron backup
+   doco run --rm backup restore --time "${point}"
+   db "SELECT GROUP_CONCAT(id) FROM backup_drill"   # 1: row 2 came after the point
+   doco run --rm backup restore                     # to the end of the binary log
+   db "SELECT GROUP_CONCAT(id) FROM backup_drill"   # 1,2
+   db "DROP TABLE backup_drill"
+   doco start backup cron php
+   doco run --rm magento cache:flush
+   doco exec backup backup.sh status                # a new lineage: the backup service takes a dump first
+   ```
+
+3. **Restore the production backups on a throwaway server.** This shows that the backups, the password copy outside the server and the steps work without the production server, and how long a restore takes:
+   - `docker.sh` as for a new server, **without** `--profiles backup` and without `--install`: a backup service there would write into the production repository;
+   - `.env.customer` with the production `BACKUP_REPOSITORY` and `BACKUP_S3_REGION`, `.env.secrets` with the production `BACKUP_PASSWORD`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`;
+   - wait until mariadb is healthy (`doco ps mariadb`), then restore and compare with production:
+   ```bash
+   doco run --rm backup restore
+   . .env.secrets && doco exec -T -e MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb mariadb -uroot BRAND \
+     -e "SELECT COUNT(*), MAX(created_at) FROM sales_order"
+   ```
+   The newest order is at most `BACKUP_BINLOG_INTERVAL` older than the newest order of production. Note the time the restore took, then delete the server.
+
 <br />
 
 # :package: Build, test and release images
