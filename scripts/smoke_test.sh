@@ -34,6 +34,10 @@ docker compose run --rm --no-deps --entrypoint php magento --ini | grep -q 'zzz-
 # varnish: secret (VARNISH_SECRET, varnish-runtime volume) and custom.vcl (custom/varnish.vcl, bind mount)
 docker compose exec -T varnish varnishadm vcl.list
 docker compose exec -T nginx nginx -t
+# mariadb durability (mariadb/config/my.cnf): binary log on, every commit synced to disk
+db=$(docker compose exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" mariadb -uroot -N -B -e \
+  "SELECT @@log_bin, @@sync_binlog, @@innodb_flush_log_at_trx_commit, @@binlog_format"' | tr -s '[:space:]' ' ' | sed 's/ $//')
+[ "${db}" = "1 1 1 ROW" ] || { echo "::error::mariadb: log_bin sync_binlog innodb_flush_log_at_trx_commit binlog_format are '${db}', want '1 1 1 ROW'"; exit 1; }
 # cloudflared is not started: no tunnel token in CI. Its binary must run with the service hardening.
 docker compose run --rm --no-deps cloudflared version
 # private admin vhost (nginx:8081, the tunnel target): RabbitMQ and Adminer (adminer profile)

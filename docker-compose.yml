@@ -123,6 +123,8 @@ services:
     volumes:
       - mariadb:/var/lib/mysql
     restart: unless-stopped
+    # a clean InnoDB shutdown on docker stop (default 10s, then SIGKILL): no crash recovery at the next start
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized", "--innodb_buffer_pool_loaded"]
       <<: *healthcheck_default

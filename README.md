@@ -174,6 +174,7 @@ What runs, built by the release workflow:
   doco run --rm magento cache:flush
   ```
 - **valkey** with 2 targets: `cache` (volatile, `allkeys-lru`) and `session` (RDB + AOF persistence, `noeviction`: a full session store fails new writes instead of logging shoppers out, so size `VALKEY_SESSION_SIZE` with headroom).
+- **mariadb** with every commit on disk before the shop sees it (`innodb_flush_log_at_trx_commit=1`, `sync_binlog=1`) and the binary log on (`mariadb-bin.*` in the `mariadb` volume, ROW format, compressed): a backup of a full copy plus the binary log restores up to the second before a crash or a bad statement. The server keeps 2 days of binary log, at most 5G (`max_binlog_total_size`); ship it off the server with the backup. `stop_grace_period: 60s` gives InnoDB a clean shutdown on `docker stop`.
 
 <br />
 
