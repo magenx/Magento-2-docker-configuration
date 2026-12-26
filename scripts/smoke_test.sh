@@ -43,6 +43,8 @@ db=$(docker compose exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" 
 export BACKUP_REPOSITORY=/var/cache/backup/ci-repo BACKUP_PASSWORD=ci-backup
 backup() { docker compose run --rm --no-deps -T backup "$@"; }
 dbq() { docker compose exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" mariadb -uroot -N -B "${MARIADB_DATABASE}" -e "$1"' sh "$1"; }
+# the DHI mariadb image creates only root, scripts/magento_db.sh creates the database on a server
+docker compose exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" mariadb -uroot -e "CREATE DATABASE IF NOT EXISTS \`${MARIADB_DATABASE}\`"'
 dbq "CREATE TABLE ci_backup (id INT PRIMARY KEY); INSERT INTO ci_backup VALUES (1)"
 backup once
 dbq "INSERT INTO ci_backup VALUES (2)"
