@@ -55,7 +55,8 @@ client_cnf() {
 }
 sql() { mariadb --defaults-extra-file="${CNF}" "$@"; }
 
-binlog_files() { find "${DATADIR}" -maxdepth 1 -name 'mariadb-bin.[0-9]*' | sort; }
+# the binary log files only: MariaDB 11.4+ writes a GTID index mariadb-bin.NNNNNN.idx next to each one
+binlog_files() { find "${1:-${DATADIR}}" -maxdepth 1 -regextype posix-extended -regex '.*/mariadb-bin\.[0-9]+' | sort; }
 
 lineage() { get lineage; }
 new_lineage() {
@@ -248,7 +249,7 @@ restore() {
   if [ -z "${dump_only}" ]; then
     rm -rf "${RESTORE_DIR}"
     restic restore --quiet "${bid}" --target "${RESTORE_DIR}"
-    mapfile -t files < <(find "${RESTORE_DIR}${DATADIR}" -maxdepth 1 -name 'mariadb-bin.[0-9]*' | sort \
+    mapfile -t files < <(binlog_files "${RESTORE_DIR}${DATADIR}" \
       | awk -v f="${file}" '{ n = $0; sub(/.*\//, "", n) } n >= f')
     [ "${#files[@]}" -gt 0 ] && [ "${files[0]##*/}" = "${file}" ] \
       || die "binary log snapshot ${bid:0:8} has no ${file} any more: an older --time, or --dump-only"
