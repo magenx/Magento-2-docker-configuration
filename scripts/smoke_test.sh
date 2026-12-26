@@ -34,6 +34,34 @@ docker compose run --rm --no-deps --entrypoint php magento --ini | grep -q 'zzz-
 # varnish: secret (VARNISH_SECRET, varnish-runtime volume) and custom.vcl (custom/varnish.vcl, bind mount)
 docker compose exec -T varnish varnishadm vcl.list
 docker compose exec -T nginx nginx -t
+# mariadb durability (mariadb/config/my.cnf): binary log on, every commit synced to disk
+db=$(docker compose exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" mariadb -uroot -N -B -e \
+  "SELECT @@log_bin, @@sync_binlog, @@innodb_flush_log_at_trx_commit, @@binlog_format"' | tr -s '[:space:]' ' ' | sed 's/ $//')
+[ "${db}" = "1 1 1 ROW" ] || { echo "::error::mariadb: log_bin sync_binlog innodb_flush_log_at_trx_commit binlog_format are '${db}', want '1 1 1 ROW'"; exit 1; }
+# backups (profile "backup", backup/backup.sh), local repository in the backup volume: a dump, a binary log snapshot,
+# a restore to a point in time between two inserts, a restore to the end of the binary log, then a new dump
+export BACKUP_REPOSITORY=/var/cache/backup/ci-repo BACKUP_PASSWORD=ci-backup
+backup() { docker compose run --rm --no-deps -T backup "$@"; }
+dbq() { docker compose exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" mariadb -uroot -N -B "${MARIADB_DATABASE}" -e "$1"' sh "$1"; }
+# the DHI mariadb image creates only root, scripts/magento_db.sh creates the database on a server
+docker compose exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" mariadb -uroot -e "CREATE DATABASE IF NOT EXISTS \`${MARIADB_DATABASE}\`"'
+dbq "CREATE TABLE ci_backup (id INT PRIMARY KEY); INSERT INTO ci_backup VALUES (1)"
+backup once
+dbq "INSERT INTO ci_backup VALUES (2)"
+sleep 2
+point=$(docker compose run --rm --no-deps -T --entrypoint date backup '+%F %T')
+sleep 2
+dbq "INSERT INTO ci_backup VALUES (3)"
+backup binlog
+backup restore --time "${point}" --yes
+rows=$(dbq 'SELECT GROUP_CONCAT(id ORDER BY id) FROM ci_backup')
+[ "${rows}" = "1,2" ] || { echo "::error::backup: restore to ${point} has rows ${rows}, want 1,2"; exit 1; }
+backup restore --yes
+rows=$(dbq 'SELECT GROUP_CONCAT(id ORDER BY id) FROM ci_backup')
+[ "${rows}" = "1,2,3" ] || { echo "::error::backup: restore to the end has rows ${rows}, want 1,2,3"; exit 1; }
+backup once
+backup status
+dbq "DROP TABLE ci_backup"
 # cloudflared is not started: no tunnel token in CI. Its binary must run with the service hardening.
 docker compose run --rm --no-deps cloudflared version
 # private admin vhost (nginx:8081, the tunnel target): RabbitMQ and Adminer (adminer profile)
