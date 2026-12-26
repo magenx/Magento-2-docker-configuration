@@ -694,6 +694,7 @@ services:
         MARIADB_IMAGE:
         RESTIC_VERSION:
         RESTIC_COMMIT:
+        RESTIC_GO_UPDATES:
     profiles: [backup]
     depends_on:
       mariadb:
