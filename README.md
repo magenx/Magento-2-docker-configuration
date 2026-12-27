@@ -175,7 +175,8 @@ What runs, built by the release workflow:
   doco run --rm magento cache:flush
   ```
 - **valkey** with 2 targets: `cache` (volatile, `allkeys-lru`) and `session` (RDB + AOF persistence, `noeviction`: a full session store fails new writes instead of logging shoppers out, so size `VALKEY_SESSION_SIZE` with headroom).
-- **mariadb** with every commit on disk before the shop sees it (`innodb_flush_log_at_trx_commit=1`, `sync_binlog=1`) and the binary log on (`mariadb-bin.*` in the `mariadb` volume, ROW format, compressed): a backup of a full copy plus the binary log restores up to the second before a crash or a bad statement. The server keeps 2 days of binary log, at most 5G (`max_binlog_total_size`); [Backups](#floppy_disk-backups) ship it off the server. `stop_grace_period: 60s` gives InnoDB a clean shutdown on `docker stop`.
+- **mariadb** with every commit on disk before the shop sees it (`innodb_flush_log_at_trx_commit=1`, `sync_binlog=1`) and the binary log on (`mariadb-bin.*` in the `mariadb` volume, ROW format, compressed): a backup of a full copy plus the binary log restores up to the second before a crash or a bad statement. The server keeps 2 days of binary log, at most 5G (`max_binlog_total_size`); [Backups](#floppy_disk-backups) ship it off the server. `stop_grace_period: 60s` gives InnoDB a clean shutdown on `docker stop`. MariaDB 12.3 LTS, the version Magento 2.4.9 is tested with; `innodb_snapshot_isolation=OFF` keeps the behaviour of 11.4, see `mariadb/config/my.cnf`.
+  - **Upgrade a server from 11.4:** take a dump first (`doco exec backup backup.sh once`, or `mariadb-dump`), then deploy. The first start on 12.3 upgrades the system tables (`MARIADB_AUTO_UPGRADE="yes"` in `.env`): `doco logs mariadb` shows the upgrade, and `doco exec mariadb mariadb --version` shows 12.3. The binary log numbering continues, so the backups keep their lineage. Upgrade MariaDB before Magento 2.4.9, as Adobe advises; going back to 11.4 needs a restore from the dump.
 
 <br />
 
@@ -544,7 +545,7 @@ One provider builds one image set from one master `.env` and runs it for many cu
 # :hammer_and_wrench: Stack components in use
 Docker Hardened Images - https://hub.docker.com/hardened-images/catalog  
 Versions below match `.env.template`, images are pinned by digest and updated by Renovate.
-- [x] [MariaDB 11.4](https://hub.docker.com/hardened-images/catalog/dhi/mariadb) - high performing open source relational database, forked from MySQL.
+- [x] [MariaDB 12.3 LTS](https://hub.docker.com/hardened-images/catalog/dhi/mariadb) - high performing open source relational database, forked from MySQL.
 - [x] [Nginx 1.31](https://hub.docker.com/hardened-images/catalog/dhi/nginx) - web server and reverse proxy, with zstd module.
 - [x] [PHP 8.4](https://hub.docker.com/hardened-images/catalog/dhi/php) - PHP-FPM, Magento CLI with Composer 2 and n98-magerun2 (8.5 optional).
 - [x] [Varnish 9](https://hub.docker.com/hardened-images/catalog/dhi/varnish) - HTTP accelerator, full page cache, with vmod_dynamic.

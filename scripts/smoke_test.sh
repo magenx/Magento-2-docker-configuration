@@ -34,10 +34,10 @@ docker compose run --rm --no-deps --entrypoint php magento --ini | grep -q 'zzz-
 # varnish: secret (VARNISH_SECRET, varnish-runtime volume) and custom.vcl (custom/varnish.vcl, bind mount)
 docker compose exec -T varnish varnishadm vcl.list
 docker compose exec -T nginx nginx -t
-# mariadb durability (mariadb/config/my.cnf): binary log on, every commit synced to disk
+# mariadb (mariadb/config/my.cnf): 12.3, binary log on, every commit synced to disk, snapshot isolation off
 db=$(docker compose exec -T mariadb sh -c 'MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" mariadb -uroot -N -B -e \
-  "SELECT @@log_bin, @@sync_binlog, @@innodb_flush_log_at_trx_commit, @@binlog_format"' | tr -s '[:space:]' ' ' | sed 's/ $//')
-[ "${db}" = "1 1 1 ROW" ] || { echo "::error::mariadb: log_bin sync_binlog innodb_flush_log_at_trx_commit binlog_format are '${db}', want '1 1 1 ROW'"; exit 1; }
+  "SELECT LEFT(VERSION(), 5), @@log_bin, @@sync_binlog, @@innodb_flush_log_at_trx_commit, @@binlog_format, @@innodb_snapshot_isolation"' | tr -s '[:space:]' ' ' | sed 's/ $//')
+[ "${db}" = "12.3. 1 1 1 ROW 0" ] || { echo "::error::mariadb: version log_bin sync_binlog innodb_flush_log_at_trx_commit binlog_format innodb_snapshot_isolation are '${db}', want '12.3. 1 1 1 ROW 0'"; exit 1; }
 # backups (profile "backup", backup/backup.sh), local repository in the backup volume: a dump, a binary log snapshot,
 # a restore to a point in time between two inserts, a restore to the end of the binary log, then a new dump
 export BACKUP_REPOSITORY=/var/cache/backup/ci-repo BACKUP_PASSWORD=ci-backup
