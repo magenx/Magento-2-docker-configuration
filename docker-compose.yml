@@ -123,6 +123,8 @@ services:
     volumes:
       - mariadb:/var/lib/mysql
     restart: unless-stopped
+    # a clean InnoDB shutdown on docker stop (default 10s, then SIGKILL): no crash recovery at the next start
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized", "--innodb_buffer_pool_loaded"]
       <<: *healthcheck_default
@@ -675,6 +677,59 @@ services:
     <<: [*ulimits, *logger, *hardening]
 
 # -----------------------------------------------------------------------------------------------------------------------
+#  Backups of the database (profile "backup", README "Backups"): a nightly mariadb-dump and the binary log files of
+#  the mariadb volume (read-only) to a restic repository, e.g. S3. No healthcheck: a backup that fails must not
+#  stop or roll back a stack deploy; backup.sh status (deploy_check.sh) shows overdue or failed backups.
+# -----------------------------------------------------------------------------------------------------------------------
+  backup:
+    container_name: backup
+    hostname: backup
+    image: ${IMAGE_REGISTRY:?}/${BRAND:?}-backup:${IMAGE_TAG:?}
+    build:
+      context: ./backup
+      labels:
+        <<: *build_labels
+      args:
+        GO_DEV_IMAGE:
+        MARIADB_IMAGE:
+        RESTIC_VERSION:
+        RESTIC_COMMIT:
+        RESTIC_GO_UPDATES:
+    profiles: [backup]
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      BRAND:
+      MARIADB_DATABASE:
+      MARIADB_ROOT_PASSWORD:
+      TZ: ${TIMEZONE:?}
+      BACKUP_REPOSITORY:
+      BACKUP_PASSWORD:
+      BACKUP_DUMP_TIME:
+      BACKUP_BINLOG_INTERVAL:
+      BACKUP_KEEP_DAILY:
+      BACKUP_KEEP_WEEKLY:
+      BACKUP_KEEP_MONTHLY:
+      AWS_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY:-}
+      AWS_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_KEY:-}
+      AWS_DEFAULT_REGION: ${BACKUP_S3_REGION:-}
+    networks:
+      # mariadb, and the repository on the internet
+      - backend
+    volumes:
+      - mariadb:/var/lib/mysql:ro
+      # state, restic cache, restore staging
+      - backup:/var/cache/backup
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    tmpfs:
+      # the mariadb client config with the root password
+      - /tmp:uid=${DHI_STACK_UID},gid=${DHI_STACK_UID},mode=1700
+    <<: [*ulimits, *logger, *hardening]
+
+# -----------------------------------------------------------------------------------------------------------------------
 #   Adminer: MariaDB web UI, MySQL-only build on the stack's php-fpm image (php/Dockerfile target adminer). Served at
 #   /mariadb/ of the private admin vhost (nginx:8081), reached through the cloudflared tunnel behind its
 #   own Access path application. Profile "adminer", see README.
@@ -738,6 +793,7 @@ volumes:
   nginx-logs:
   nginx-runtime:
   varnish-runtime:
+  backup:
 
 # -----------------------------------------------------------------------------------------------------------------------
 #   nginx settings that differ per project or environment, or are secrets, rendered from DOMAIN, MAGENTO_ROOT_PATH,
